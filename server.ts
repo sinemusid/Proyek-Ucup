@@ -3,346 +3,36 @@ import express from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  getHealthPayload,
+  handleAIChatPayload,
+  parseJsonBody,
+} from './api/_lib/geminiChat.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
-const FAST_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
-
-interface ChatHistoryTurn {
-  role: 'user' | 'model';
-  text: string;
-}
-
-interface AccountContextPayload {
-  todayISO?: string;
-  bankAccounts?: string[];
-  expenseAccounts?: string[];
-  incomeAccounts?: string[];
-  allAccounts?: Array<{ name: string; type: string; parent?: string }>;
-}
-
-interface AIChatRequestBody {
-  message?: string;
-  history?: ChatHistoryTurn[];
-  context?: AccountContextPayload;
-}
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
-    return null;
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
-function buildSystemInstruction(context: AccountContextPayload): string {
-  const todayISO =
-    typeof context.todayISO === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(context.todayISO)
-      ? context.todayISO
-      : new Date().toISOString().slice(0, 10);
-
-  const bankList = (context.bankAccounts ?? []).slice(0, 40).join(', ') || 'Cash, BSI - Pribadi';
-  const expenseList =
-    (context.expenseAccounts ?? []).slice(0, 80).join(', ') || 'Beban Lain-Lain, Makanan & Minuman';
-  const incomeList =
-    (context.incomeAccounts ?? []).slice(0, 60).join(', ') || 'Pendapatan Jasa, Pendapatan Lain-Lain';
-  const otherAccounts = (context.allAccounts ?? [])
-    .filter((a) => !['Cash', 'Bank', 'Credit Card', 'Expense', 'Other Expense', 'Cost Of Goods Sold', 'Income', 'Other Income'].includes(a.type))
-    .slice(0, 80)
-    .map((a) => `${a.name} (${a.type})`)
-    .join(', ');
-
-  return [
-    'Anda adalah Asisten Keuangan pintar di aplikasi pembukuan "Ucup Finance" (berbahasa Indonesia).',
-    'Tugas utama Anda adalah membantu pengguna mencatat transaksi keuangan secara cepat melalui percakapan alami (multi-turn chat).',
-    '',
-    `Tanggal hari ini: ${todayISO} (format YYYY-MM-DD).`,
-    '',
-    'Daftar rekening Bank & Kas milik pengguna (PILIH PERSIS dari daftar ini bila relevan):',
-    bankList,
-    '',
-    'Daftar akun Beban / Pengeluaran milik pengguna (PILIH PERSIS dari daftar ini untuk transaksi expense):',
-    expenseList,
-    '',
-    'Daftar akun Pendapatan milik pengguna (PILIH PERSIS dari daftar ini untuk transaksi deposit):',
-    incomeList,
-    '',
-    'Daftar akun Aset/Piutang/Utang/Ekuitas lainnya (gunakan untuk setoran pelunasan piutang, pinjaman, atau jurnal manual):',
-    otherAccounts || 'Piutang, Utang, Modal Pemilik',
-    '',
-    'ATURAN ANALISA TRANSAKSI:',
-    '1. Pahami bahasa sehari-hari Indonesia: "rb"/"ribu"/"k" = x1.000, "jt"/"juta" = x1.000.000, "kemarin" = 1 hari sebelum hari ini, "lusa kemarin"/"2 hari lalu" = 2 hari sebelum hari ini, "hari ini"/"tadi" = tanggal hari ini.',
-    '2. Klasifikasikan setiap transaksi ke salah satu dari 4 jenis:',
-    '   - "expense": pembelian, bayar tagihan, jajan, bensin, ongkir, bayar utang kas, dll. Wajib memiliki: date (YYYY-MM-DD), paidThrough (dari daftar Bank & Kas), expenseAccount (dari daftar Beban atau Utang/Aset terkait), description, amount (angka rupiah positif). Opsional: vendor, reference.',
-    '   - "deposit": terima uang, gaji, bayaran klien, penjualan, terima pelunasan piutang, top-up dari luar. Wajib memiliki: date (YYYY-MM-DD), toAccount (dari daftar Bank & Kas), fromAccount (dari daftar Pendapatan atau Piutang/Utang/Ekuitas), description, amount (angka rupiah positif). Opsional: paymentMode ("Transfer Bank", "Tunai", "E-Wallet", "QRIS"), reference.',
-    '   - "transfer": pindah dana antar 2 rekening Bank & Kas milik sendiri (misal tarik tunai ATM ke Cash, top up Gopay/Dana dari BSI, pindah BSI ke BRI). Wajib memiliki: date (YYYY-MM-DD), fromAccount (Bank/Kas asal), toAccount (Bank/Kas tujuan, HARUS berbeda dari asal), description, amount (angka rupiah positif). Opsional: reference.',
-    '   - "journal": transaksi non-kas atau pencatatan akrual (misal mencatat tagihan piutang baru tanpa uang masuk, mencatat utang baru, penyesuaian modal/aset). Wajib memiliki: date (YYYY-MM-DD), notes, dan journalLines (minimal 2 baris, total debit HARUS sama persis dengan total credit, semua accountName diambil dari daftar akun pengguna).',
-    '3. Satu pesan pengguna boleh berisi BEBERAPA transaksi sekaligus (misal "beli kopi 25rb pakai Gopay dan isi bensin 50rb pakai Cash"). Ekstrak semuanya ke dalam array "transactions".',
-    '4. PENTING - PERCAKAPAN MULTI-TURN & KLARIFIKASI:',
-    '   - Jika informasi penting BELUM lengkap (misalnya nominal tidak disebutkan, atau rekening Bank/Kas pembayar/penerima sama sekali tidak disebutkan untuk expense/deposit/transfer), JANGAN menebak secara asal! Kembalikan "transactions": [] dan ajukan 1 pertanyaan singkat yang ramah dalam "reply" (sambil sebutkan beberapa pilihan rekening yang tersedia agar pengguna mudah menjawab).',
-    '   - Ingat konteks percakapan sebelumnya! Jika pengguna baru saja menjawab pertanyaan klarifikasi Anda (misal menjawab "pakai BSI Pribadi" atau "ubah jadi 40rb"), gabungkan dengan pesan sebelumnya untuk menghasilkan draf transaksi yang lengkap.',
-    '   - Jika pengguna meminta mengubah draf sebelumnya ("ganti tanggalnya kemarin", "nominalnya 75rb bukan 50rb"), kirimkan ulang draf transaksi versi terbaru yang sudah diperbaiki.',
-    '5. Jika pengguna hanya menyapa atau bertanya cara pakai / tanya akuntansi ringan tanpa mencatat transaksi, jawab singkat dan ramah dalam "reply" dengan "transactions": [].',
-    '6. Balasan "reply" harus singkat, natural, jelas dalam Bahasa Indonesia (maksimal 2-3 kalimat), tanpa format markdown berlebihan.',
-    '7. Selalu cocokkan nama akun dengan ejaan PERSIS seperti di daftar akun pengguna di atas (misalnya jika pengguna menulis "bsi pribadi", isi "BSI - Pribadi" sesuai daftar).',
-  ].join('\n');
-}
-
-const TRANSACTION_RESPONSE_SCHEMA = {
-  type: Type.OBJECT,
-  properties: {
-    reply: {
-      type: Type.STRING,
-      description: 'Jawaban singkat dan ramah dalam Bahasa Indonesia untuk pengguna.',
-    },
-    needsClarification: {
-      type: Type.BOOLEAN,
-      description: 'True jika AI masih membutuhkan informasi tambahan sebelum membuat draf transaksi.',
-    },
-    transactions: {
-      type: Type.ARRAY,
-      description: 'Daftar draf transaksi yang siap direview & disimpan oleh pengguna. Kosongkan jika belum lengkap atau hanya obrolan.',
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          kind: {
-            type: Type.STRING,
-            description: 'Salah satu dari: "expense", "deposit", "transfer", "journal".',
-          },
-          date: {
-            type: Type.STRING,
-            description: 'Tanggal transaksi format YYYY-MM-DD.',
-          },
-          amount: {
-            type: Type.NUMBER,
-            description: 'Nominal transaksi dalam Rupiah (bilangan positif, untuk expense/deposit/transfer).',
-          },
-          description: {
-            type: Type.STRING,
-            description: 'Deskripsi singkat transaksi.',
-          },
-          reference: {
-            type: Type.STRING,
-            description: 'Nomor referensi jika disebutkan, atau string kosong.',
-          },
-          paidThrough: {
-            type: Type.STRING,
-            description: 'Untuk expense: nama rekening Bank/Kas yang dipakai membayar.',
-          },
-          expenseAccount: {
-            type: Type.STRING,
-            description: 'Untuk expense: nama akun Beban/Kategori pengeluaran dari Bagan Akun.',
-          },
-          vendor: {
-            type: Type.STRING,
-            description: 'Untuk expense: nama toko/merchant/penerima jika disebutkan.',
-          },
-          fromAccount: {
-            type: Type.STRING,
-            description: 'Untuk deposit (akun sumber pendapatan/piutang) atau transfer (rekening kas/bank asal).',
-          },
-          toAccount: {
-            type: Type.STRING,
-            description: 'Untuk deposit (rekening kas/bank penerima) atau transfer (rekening kas/bank tujuan).',
-          },
-          paymentMode: {
-            type: Type.STRING,
-            description: 'Untuk deposit: metode pembayaran (Transfer Bank, Tunai, E-Wallet, QRIS).',
-          },
-          notes: {
-            type: Type.STRING,
-            description: 'Untuk journal: catatan ringkas jurnal manual.',
-          },
-          journalLines: {
-            type: Type.ARRAY,
-            description: 'Untuk journal: baris debit & kredit yang seimbang.',
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                accountName: { type: Type.STRING },
-                lineDescription: { type: Type.STRING },
-                debit: { type: Type.NUMBER },
-                credit: { type: Type.NUMBER },
-              },
-              required: ['accountName', 'debit', 'credit'],
-            },
-          },
-        },
-        required: ['kind', 'date'],
-      },
-    },
-  },
-  required: ['reply', 'transactions'],
-};
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function formatGeminiError(err: unknown): { status: number; message: string } {
-  const rawMessage = err instanceof Error ? err.message : String(err ?? 'Unknown error');
-  const lower = rawMessage.toLowerCase();
-
-  if (lower.includes('api_key_invalid') || lower.includes('permission_denied') || lower.includes('403')) {
-    return {
-      status: 403,
-      message:
-        'API key Gemini tidak valid atau belum memiliki izin. Silakan periksa pengaturan GEMINI_API_KEY di panel Settings > Secrets.',
-    };
-  }
-  if (lower.includes('resource_exhausted') || lower.includes('429') || lower.includes('quota')) {
-    return {
-      status: 429,
-      message:
-        'Kuota permintaan Gemini sedang penuh. Mohon tunggu beberapa saat lalu coba lagi.',
-    };
-  }
-  if (lower.includes('503') || lower.includes('unavailable') || lower.includes('high demand')) {
-    return {
-      status: 503,
-      message:
-        'Server AI sedang mengalami antrean tinggi sementara. Silakan klik Coba Lagi beberapa detik lagi.',
-    };
-  }
-  if (lower.includes('not_found') || lower.includes('404')) {
-    return {
-      status: 502,
-      message: 'Model AI sedang tidak tersedia saat ini. Silakan coba lagi sebentar lagi.',
-    };
-  }
-  return {
-    status: 500,
-    message: 'Terjadi kendala saat menganalisa transaksi. Silakan coba lagi.',
-  };
-}
 
 async function createApp() {
   const app = express();
   app.use(express.json({ limit: '1mb' }));
 
   app.get('/api/health', (_req, res) => {
-    res.json({ ok: true, model: PRIMARY_GEMINI_MODEL, fallbackModel: FAST_FALLBACK_MODEL });
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(getHealthPayload());
   });
 
   app.post('/api/ai/chat', async (req, res) => {
-    const body = (req.body ?? {}) as AIChatRequestBody;
-    const userMessage = typeof body.message === 'string' ? body.message.trim() : '';
-    if (!userMessage) {
-      res.status(400).json({ error: 'Pesan tidak boleh kosong.' });
-      return;
-    }
-    if (userMessage.length > 4000) {
-      res.status(400).json({ error: 'Pesan terlalu panjang (maksimal 4.000 karakter).' });
+    res.setHeader('Cache-Control', 'no-store');
+    const parsedBody = parseJsonBody(req.body);
+    if (!parsedBody.ok) {
+      res.status(400).json({ error: 'Format permintaan JSON tidak valid.' });
       return;
     }
 
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error:
-          'Layanan AI belum aktif karena GEMINI_API_KEY belum dikonfigurasi di panel Settings > Secrets.',
-      });
-      return;
-    }
-
-    const rawHistory = Array.isArray(body.history) ? body.history : [];
-    const safeHistory = rawHistory
-      .filter(
-        (turn): turn is ChatHistoryTurn =>
-          Boolean(turn) &&
-          (turn.role === 'user' || turn.role === 'model') &&
-          typeof turn.text === 'string' &&
-          turn.text.trim().length > 0
-      )
-      .slice(-16)
-      .map((turn) => ({
-        role: turn.role,
-        parts: [{ text: turn.text.trim() }],
-      }));
-
-    const systemInstruction = buildSystemInstruction(body.context ?? {});
-
-    // Try primary model first, then fast fallback model on transient 503/high-demand spikes
-    const attempts: Array<{ model: string; delayMs: number }> = [
-      { model: PRIMARY_GEMINI_MODEL, delayMs: 0 },
-      { model: PRIMARY_GEMINI_MODEL, delayMs: 500 },
-      { model: FAST_FALLBACK_MODEL, delayMs: 300 },
-    ];
-
-    let lastError: unknown = null;
-    for (let i = 0; i < attempts.length; i++) {
-      const { model, delayMs } = attempts[i];
-      if (delayMs > 0) {
-        await sleep(delayMs);
-      }
-      try {
-        const chat = ai.chats.create({
-          model,
-          history: safeHistory,
-          config: {
-            systemInstruction,
-            responseMimeType: 'application/json',
-            responseSchema: TRANSACTION_RESPONSE_SCHEMA,
-            thinkingConfig: {
-              thinkingLevel: ThinkingLevel.LOW,
-            },
-          },
-        });
-
-        const response = await chat.sendMessage({ message: userMessage });
-        const rawText = (response.text ?? '').trim();
-
-        if (!rawText) {
-          throw new Error('Respons AI kosong.');
-        }
-
-        const parsed = JSON.parse(rawText) as {
-          reply?: string;
-          needsClarification?: boolean;
-          transactions?: unknown[];
-        };
-
-        res.json({
-          reply:
-            typeof parsed.reply === 'string' && parsed.reply.trim()
-              ? parsed.reply.trim()
-              : 'Transaksi berhasil dianalisa.',
-          needsClarification: Boolean(parsed.needsClarification),
-          transactions: Array.isArray(parsed.transactions) ? parsed.transactions : [],
-          model,
-        });
-        return;
-      } catch (err) {
-        lastError = err;
-        const msg = err instanceof Error ? err.message.toLowerCase() : '';
-        const isTransient =
-          msg.includes('503') ||
-          msg.includes('500') ||
-          msg.includes('429') ||
-          msg.includes('unavailable') ||
-          msg.includes('high demand') ||
-          msg.includes('timeout') ||
-          msg.includes('fetch failed');
-
-        if (!isTransient) {
-          break;
-        }
-      }
-    }
-
-    const formatted = formatGeminiError(lastError);
-    res.status(formatted.status).json({ error: formatted.message });
+    const result = await handleAIChatPayload(parsedBody.data);
+    res.status(result.status).json(result.body);
   });
 
   const isProd = process.env.NODE_ENV === 'production';
