@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -15,21 +15,66 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   ArrowUpRight,
+  Calendar,
   ChevronRight,
+  Eye,
+  EyeOff,
   MessageSquareText,
   Plus,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
-import { getDashboardMetrics } from '../utils/accounting';
-import { formatCompactIDR, formatDateID, formatIDR } from '../utils/formatters';
+import {
+  getDashboardMetrics,
+  type DashboardPeriodPreset,
+} from '../utils/accounting';
+import {
+  isAllKpiHidden,
+  loadKpiPrivacyState,
+  saveKpiPrivacyState,
+  toggleAllKpiPrivacy,
+  toggleSingleKpiPrivacy,
+  type KpiCardKey,
+  type KpiPrivacyMap,
+} from '../utils/dashboardPrivacy';
+import { formatCompactIDR, formatDateID, formatIDR, toISODate } from '../utils/formatters';
 
 const DONUT_COLORS = ['#2F80ED', '#10B981', '#F59E0B', '#6366F1', '#EF4444', '#64748B'];
 
-function DeltaLabel({ pct, invertColor = false }: { pct: number | null; invertColor?: boolean }) {
+const PERIOD_OPTIONS: Array<{ id: DashboardPeriodPreset; label: string }> = [
+  { id: '1d', label: '1 Hari' },
+  { id: '1w', label: '1 Minggu' },
+  { id: '1m', label: '1 Bulan' },
+  { id: '3m', label: '3 Bulan' },
+  { id: '1y', label: '1 Tahun' },
+  { id: 'custom', label: 'Kustom' },
+];
+
+function DeltaLabel({
+  pct,
+  comparisonLabel,
+  invertColor = false,
+  hidden = false,
+}: {
+  pct: number | null;
+  comparisonLabel: string;
+  invertColor?: boolean;
+  hidden?: boolean;
+}) {
+  if (hidden) {
+    return (
+      <span className="inline-flex h-5 items-center text-xs font-medium tabular-nums text-slate-400">
+        •••% {comparisonLabel}
+      </span>
+    );
+  }
   if (pct === null) {
-    return <span className="text-xs text-slate-400">Belum ada data bulan lalu</span>;
+    return (
+      <span className="inline-flex h-5 items-center text-xs text-slate-400">
+        Belum ada data periode sebelumnya
+      </span>
+    );
   }
   const rounded = Math.abs(pct).toFixed(1).replace('.', ',');
   const isUp = pct >= 0;
@@ -37,23 +82,84 @@ function DeltaLabel({ pct, invertColor = false }: { pct: number | null; invertCo
 
   return (
     <span
-      className={`inline-flex items-center gap-1 text-xs font-medium tabular-nums ${
+      className={`inline-flex h-5 items-center gap-1 text-xs font-medium tabular-nums ${
         pct === 0 ? 'text-slate-500' : isGood ? 'text-emerald-600' : 'text-red-600'
       }`}
     >
-      {isUp ? <TrendingUp className="h-3.5 w-3.5" /> : <TrendingDown className="h-3.5 w-3.5" />}
+      {isUp ? (
+        <TrendingUp className="h-3.5 w-3.5 shrink-0" />
+      ) : (
+        <TrendingDown className="h-3.5 w-3.5 shrink-0" />
+      )}
       <span>
         {isUp ? '+' : '-'}
-        {rounded}% vs bulan lalu
+        {rounded}% {comparisonLabel}
       </span>
     </span>
+  );
+}
+
+function CardEyeButton({
+  cardLabel,
+  hidden,
+  onToggle,
+}: {
+  cardLabel: string;
+  hidden: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      aria-label={hidden ? `Tampilkan nominal ${cardLabel}` : `Sembunyikan nominal ${cardLabel}`}
+      aria-pressed={hidden}
+      title={hidden ? `Tampilkan ${cardLabel}` : `Sembunyikan ${cardLabel}`}
+      className="inline-flex h-7 w-7 -mr-1.5 -mt-1 shrink-0 items-center justify-center rounded-md text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2F80ED]/40 transition-colors"
+    >
+      {hidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+    </button>
   );
 }
 
 export function DashboardView() {
   const { dataset, setActiveModal, setAiChatOpen, navigate, openBankDetail, openReport } = useFinance();
 
-  const metrics = useMemo(() => getDashboardMetrics(dataset), [dataset]);
+  // Privacy state persisted in localStorage
+  const [kpiPrivacy, setKpiPrivacy] = useState<KpiPrivacyMap>(() => loadKpiPrivacyState());
+
+  useEffect(() => {
+    saveKpiPrivacyState(kpiPrivacy);
+  }, [kpiPrivacy]);
+
+  const allHidden = isAllKpiHidden(kpiPrivacy);
+
+  const handleToggleAllPrivacy = () => {
+    setKpiPrivacy((prev) => toggleAllKpiPrivacy(prev));
+  };
+
+  const handleToggleCardPrivacy = (key: KpiCardKey) => {
+    setKpiPrivacy((prev) => toggleSingleKpiPrivacy(prev, key));
+  };
+
+  // Date range filter state (default: 1 Bulan / 30 hari terakhir)
+  const [periodPreset, setPeriodPreset] = useState<DashboardPeriodPreset>('1m');
+  const [customStart, setCustomStart] = useState<string>(() => {
+    const now = new Date();
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 29);
+    return toISODate(start);
+  });
+  const [customEnd, setCustomEnd] = useState<string>(() => toISODate(new Date()));
+
+  const metrics = useMemo(
+    () =>
+      getDashboardMetrics(dataset, new Date(), {
+        preset: periodPreset,
+        customStart,
+        customEnd,
+      }),
+    [dataset, periodPreset, customStart, customEnd]
+  );
 
   const totalDonut = useMemo(
     () => metrics.expenseComposition.reduce((s, item) => s + item.value, 0),
@@ -63,16 +169,30 @@ export function DashboardView() {
   const topReceivables = metrics.arAp.receivables.filter((r) => r.balance !== 0).slice(0, 5);
   const topPayables = metrics.arAp.payables.filter((p) => p.balance !== 0).slice(0, 5);
 
+  const periodRangeDisplay =
+    metrics.period.startDate === metrics.period.endDate
+      ? formatDateID(metrics.period.endDate)
+      : `${formatDateID(metrics.period.startDate)} – ${formatDateID(metrics.period.endDate)}`;
+
+  const granularityLabel =
+    metrics.period.granularity === 'day'
+      ? 'harian'
+      : metrics.period.granularity === 'week'
+      ? 'mingguan'
+      : 'bulanan';
+
   return (
-    <div className="space-y-6 max-w-[1400px] mx-auto">
-      {/* Header + Quick Actions */}
+    <div className="space-y-5 max-w-[1400px] mx-auto">
+      {/* Header Row 1: Title + Quick Actions */}
       <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3.5">
         <div className="min-w-0">
           <h1 className="text-xl font-semibold text-slate-900 tracking-tight">
             Dasbor Keuangan
           </h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Ringkasan saldo kas, arus kas bulanan, piutang, dan utang aktif Ucup.
+            Periode <span className="font-medium text-slate-700 tabular-nums">{periodRangeDisplay}</span>
+            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+            Ringkasan kas, arus kas, piutang, dan utang aktif Ucup.
           </p>
         </div>
 
@@ -112,66 +232,253 @@ export function DashboardView() {
         </div>
       </div>
 
-      {/* 4 Main KPI Cards */}
-      <section aria-label="Ringkasan KPI Utama" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div className="rounded-lg border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Total Kas & Bank</p>
-          <p className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-slate-900">
-            {formatIDR(metrics.totalCashAndBank)}
-          </p>
-          <div className="mt-2.5 flex items-center justify-between text-xs text-slate-500">
-            <span>Kas {formatCompactIDR(metrics.totalCash)} · Bank {formatCompactIDR(metrics.totalBank)}</span>
+      {/* Header Row 2: Period Filter Bar + Global Privacy Mode Toggle */}
+      <div className="space-y-3">
+        <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-2.5">
+          {/* Segmented Date Range Control */}
+          <div
+            role="group"
+            aria-label="Filter rentang waktu dasbor"
+            className="grid grid-cols-3 sm:inline-flex sm:items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/90 p-1 w-full sm:w-auto"
+          >
+            {PERIOD_OPTIONS.map((opt) => {
+              const active = periodPreset === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setPeriodPreset(opt.id)}
+                  aria-pressed={active}
+                  className={`inline-flex h-8 sm:h-7 items-center justify-center gap-1 rounded-md px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white/50'
+                  }`}
+                >
+                  {opt.id === 'custom' && <Calendar className="h-3.5 w-3.5 shrink-0 text-slate-500" />}
+                  <span>{opt.label}</span>
+                </button>
+              );
+            })}
           </div>
-          <div className="mt-1">
-            <DeltaLabel pct={metrics.cashAndBankChangePct} />
-          </div>
-        </div>
 
-        <div className="rounded-lg border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Pemasukan Bulan Ini</p>
-          <p className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-emerald-600">
-            {formatIDR(metrics.currIncome)}
-          </p>
-          <p className="mt-2.5 text-xs text-slate-500">Pendapatan usaha & pribadi</p>
-          <div className="mt-1">
-            <DeltaLabel pct={metrics.incomeChangePct} />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Pengeluaran Bulan Ini</p>
-          <p className="mt-2 text-2xl font-bold tracking-tight tabular-nums text-red-600">
-            {formatIDR(metrics.currExpense)}
-          </p>
-          <p className="mt-2.5 text-xs text-slate-500">Beban operasi & HPP berjalan</p>
-          <div className="mt-1">
-            <DeltaLabel pct={metrics.expenseChangePct} invertColor />
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-slate-200 bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Arus Kas Bersih Bulan Ini</p>
-          <p
-            className={`mt-2 text-2xl font-bold tracking-tight tabular-nums ${
-              metrics.currNetCashFlow >= 0 ? 'text-slate-900' : 'text-red-600'
+          {/* Global Privacy Toggle */}
+          <button
+            type="button"
+            onClick={handleToggleAllPrivacy}
+            aria-pressed={allHidden}
+            className={`inline-flex h-9 w-full md:w-auto items-center justify-center gap-1.5 rounded-lg border px-3.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
+              allHidden
+                ? 'border-[#2F80ED]/40 bg-sky-50 text-[#1D6FD8] hover:bg-sky-100/80'
+                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:border-slate-400/80'
             }`}
           >
-            {formatIDR(metrics.currNetCashFlow)}
+            {allHidden ? (
+              <>
+                <Eye className="h-3.5 w-3.5 shrink-0" />
+                <span>Tampilkan Nominal</span>
+              </>
+            ) : (
+              <>
+                <EyeOff className="h-3.5 w-3.5 shrink-0" />
+                <span>Sembunyikan Nominal</span>
+              </>
+            )}
+          </button>
+        </div>
+
+        {/* Custom Date Range Picker Panel (Safari iPad safe: min-w-0 + w-full) */}
+        {periodPreset === 'custom' && (
+          <div className="rounded-lg border border-slate-200 bg-white p-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[minmax(0,220px)_minmax(0,220px)_1fr] gap-4 items-end">
+              <div className="min-w-0">
+                <label
+                  htmlFor="dashboard-custom-start"
+                  className="block text-xs font-medium text-slate-600 mb-1.5"
+                >
+                  Tanggal Mulai
+                </label>
+                <input
+                  id="dashboard-custom-start"
+                  type="date"
+                  value={customStart}
+                  onChange={(e) => setCustomStart(e.target.value)}
+                  className="w-full min-w-0 max-w-full box-border block h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
+                />
+              </div>
+              <div className="min-w-0">
+                <label
+                  htmlFor="dashboard-custom-end"
+                  className="block text-xs font-medium text-slate-600 mb-1.5"
+                >
+                  Tanggal Akhir
+                </label>
+                <input
+                  id="dashboard-custom-end"
+                  type="date"
+                  value={customEnd}
+                  onChange={(e) => setCustomEnd(e.target.value)}
+                  className="w-full min-w-0 max-w-full box-border block h-10 rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
+                />
+              </div>
+              <div className="min-w-0 sm:col-span-2 lg:col-span-1 flex items-center lg:justify-end h-auto lg:h-10">
+                <p className="text-xs text-slate-500 tabular-nums">
+                  Rentang <span className="font-medium text-slate-700">{metrics.period.spanDays} hari</span>
+                  <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+                  Dibandingkan dengan {formatDateID(metrics.period.prevStartDate)} –{' '}
+                  {formatDateID(metrics.period.prevEndDate)}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* 4 Main KPI Cards */}
+      <section aria-label="Ringkasan KPI Utama" className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        {/* Card 1: Total Kas & Bank */}
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500">Total Kas & Bank</p>
+            <CardEyeButton
+              cardLabel="Total Kas & Bank"
+              hidden={kpiPrivacy.cashAndBank}
+              onToggle={() => handleToggleCardPrivacy('cashAndBank')}
+            />
+          </div>
+          <p
+            className={`mt-1.5 text-2xl leading-8 font-bold tracking-tight tabular-nums ${
+              kpiPrivacy.cashAndBank ? 'text-slate-400 select-none' : 'text-slate-900'
+            }`}
+          >
+            {kpiPrivacy.cashAndBank ? 'Rp •••••••' : formatIDR(metrics.totalCashAndBank)}
           </p>
-          <p className="mt-2.5 text-xs text-slate-500">Surplus / defisit operasional</p>
+          <div className="mt-2.5 flex h-5 items-center justify-between text-xs text-slate-500 tabular-nums">
+            <span className="truncate">
+              {kpiPrivacy.cashAndBank
+                ? 'Kas ••• · Bank •••'
+                : `Kas ${formatCompactIDR(metrics.totalCash)} · Bank ${formatCompactIDR(metrics.totalBank)}`}
+            </span>
+          </div>
           <div className="mt-1">
-            <DeltaLabel pct={metrics.netCashFlowChangePct} />
+            <DeltaLabel
+              pct={metrics.cashAndBankChangePct}
+              comparisonLabel={metrics.period.comparisonLabel}
+              hidden={kpiPrivacy.cashAndBank}
+            />
+          </div>
+        </div>
+
+        {/* Card 2: Pemasukan */}
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500 truncate">
+              Pemasukan ({metrics.period.shortLabel})
+            </p>
+            <CardEyeButton
+              cardLabel="Pemasukan"
+              hidden={kpiPrivacy.income}
+              onToggle={() => handleToggleCardPrivacy('income')}
+            />
+          </div>
+          <p
+            className={`mt-1.5 text-2xl leading-8 font-bold tracking-tight tabular-nums ${
+              kpiPrivacy.income ? 'text-slate-400 select-none' : 'text-emerald-600'
+            }`}
+          >
+            {kpiPrivacy.income ? 'Rp •••••••' : formatIDR(metrics.currIncome)}
+          </p>
+          <p className="mt-2.5 flex h-5 items-center text-xs text-slate-500">
+            Pendapatan usaha & pribadi
+          </p>
+          <div className="mt-1">
+            <DeltaLabel
+              pct={metrics.incomeChangePct}
+              comparisonLabel={metrics.period.comparisonLabel}
+              hidden={kpiPrivacy.income}
+            />
+          </div>
+        </div>
+
+        {/* Card 3: Pengeluaran */}
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500 truncate">
+              Pengeluaran ({metrics.period.shortLabel})
+            </p>
+            <CardEyeButton
+              cardLabel="Pengeluaran"
+              hidden={kpiPrivacy.expense}
+              onToggle={() => handleToggleCardPrivacy('expense')}
+            />
+          </div>
+          <p
+            className={`mt-1.5 text-2xl leading-8 font-bold tracking-tight tabular-nums ${
+              kpiPrivacy.expense ? 'text-slate-400 select-none' : 'text-red-600'
+            }`}
+          >
+            {kpiPrivacy.expense ? 'Rp •••••••' : formatIDR(metrics.currExpense)}
+          </p>
+          <p className="mt-2.5 flex h-5 items-center text-xs text-slate-500">
+            Beban operasi & HPP periode ini
+          </p>
+          <div className="mt-1">
+            <DeltaLabel
+              pct={metrics.expenseChangePct}
+              comparisonLabel={metrics.period.comparisonLabel}
+              invertColor
+              hidden={kpiPrivacy.expense}
+            />
+          </div>
+        </div>
+
+        {/* Card 4: Arus Kas Bersih */}
+        <div className="rounded-lg border border-slate-200 bg-white p-5">
+          <div className="flex items-start justify-between gap-2">
+            <p className="text-xs font-medium text-slate-500 truncate">
+              Arus Kas Bersih ({metrics.period.shortLabel})
+            </p>
+            <CardEyeButton
+              cardLabel="Arus Kas Bersih"
+              hidden={kpiPrivacy.netCashFlow}
+              onToggle={() => handleToggleCardPrivacy('netCashFlow')}
+            />
+          </div>
+          <p
+            className={`mt-1.5 text-2xl leading-8 font-bold tracking-tight tabular-nums ${
+              kpiPrivacy.netCashFlow
+                ? 'text-slate-400 select-none'
+                : metrics.currNetCashFlow >= 0
+                ? 'text-slate-900'
+                : 'text-red-600'
+            }`}
+          >
+            {kpiPrivacy.netCashFlow ? 'Rp •••••••' : formatIDR(metrics.currNetCashFlow)}
+          </p>
+          <p className="mt-2.5 flex h-5 items-center text-xs text-slate-500">
+            Surplus / defisit operasional
+          </p>
+          <div className="mt-1">
+            <DeltaLabel
+              pct={metrics.netCashFlowChangePct}
+              comparisonLabel={metrics.period.comparisonLabel}
+              hidden={kpiPrivacy.netCashFlow}
+            />
           </div>
         </div>
       </section>
 
-      {/* Charts Row: 6-Month Cash Flow (8 cols) + Expense Donut (4 cols) */}
+      {/* Charts Row: Adaptive Cash Flow (8 cols) + Expense Donut (4 cols) */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-7 xl:col-span-8 rounded-lg border border-slate-200 bg-white p-5">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
             <div>
-              <h2 className="text-sm font-semibold text-slate-900">Arus Kas 6 Bulan Terakhir</h2>
-              <p className="text-xs text-slate-500">Perbandingan pemasukan dan pengeluaran bulanan</p>
+              <h2 className="text-sm font-semibold text-slate-900">
+                Arus Kas ({metrics.period.shortLabel})
+              </h2>
+              <p className="text-xs text-slate-500">
+                Perbandingan pemasukan dan pengeluaran {granularityLabel} · {periodRangeDisplay}
+              </p>
             </div>
             <div className="flex items-center gap-4 text-xs text-slate-600">
               <span className="inline-flex items-center gap-1.5">
@@ -186,13 +493,14 @@ export function DashboardView() {
           </div>
           <div className="h-64 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={metrics.sixMonths} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
+              <BarChart data={metrics.cashFlowSeries} margin={{ top: 6, right: 8, left: 0, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E2E8F0" />
                 <XAxis
-                  dataKey="month"
-                  tick={{ fontSize: 12, fill: '#64748B' }}
+                  dataKey="label"
+                  tick={{ fontSize: 11, fill: '#64748B' }}
                   axisLine={{ stroke: '#E2E8F0' }}
                   tickLine={false}
+                  minTickGap={16}
                 />
                 <YAxis
                   tickFormatter={(v) => formatCompactIDR(Number(v))}
@@ -202,6 +510,10 @@ export function DashboardView() {
                   width={54}
                 />
                 <Tooltip
+                  labelFormatter={(_label, payload) => {
+                    const first = Array.isArray(payload) && payload[0]?.payload;
+                    return first?.tooltipLabel || String(_label ?? '');
+                  }}
                   formatter={(value: unknown, name: unknown) => [
                     formatIDR(Number(value) || 0),
                     name === 'pemasukan' ? 'Pemasukan' : 'Pengeluaran',
@@ -222,12 +534,12 @@ export function DashboardView() {
         <div className="lg:col-span-5 xl:col-span-4 rounded-lg border border-slate-200 bg-white p-5 flex flex-col">
           <div className="mb-3">
             <h2 className="text-sm font-semibold text-slate-900">Komposisi Pengeluaran</h2>
-            <p className="text-xs text-slate-500">Kategori induk bulan berjalan</p>
+            <p className="text-xs text-slate-500">Kategori induk · {metrics.period.shortLabel}</p>
           </div>
 
           {metrics.expenseComposition.length === 0 ? (
-            <div className="flex-1 flex items-center justify-center text-xs text-slate-400 py-12">
-              Belum ada pengeluaran bulan ini.
+            <div className="flex-1 flex items-center justify-center text-center text-xs text-slate-400 py-12 px-4">
+              Belum ada pengeluaran pada rentang waktu yang dipilih.
             </div>
           ) : (
             <>
@@ -283,14 +595,16 @@ export function DashboardView() {
         </div>
       </section>
 
-      {/* Active Receivables & Payables Summary */}
+      {/* Active Receivables & Payables Summary (as of endDate) */}
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
         {/* Piutang Aktif */}
         <div className="rounded-lg border border-slate-200 bg-white p-5">
           <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Ringkasan Piutang Aktif</h2>
-              <p className="text-xs text-slate-500 mt-0.5">Tagihan & pinjaman belum kembali</p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Posisi per {formatDateID(metrics.period.endDate)} · Tagihan belum kembali
+              </p>
             </div>
             <div className="text-right">
               <p className="font-mono text-lg font-semibold tabular-nums text-[#2F80ED]">
@@ -309,7 +623,9 @@ export function DashboardView() {
 
           <div className="mt-3 divide-y divide-slate-100">
             {topReceivables.length === 0 ? (
-              <p className="py-6 text-center text-xs text-slate-400">Tidak ada saldo piutang aktif.</p>
+              <p className="py-6 text-center text-xs text-slate-400">
+                Tidak ada saldo piutang aktif per {formatDateID(metrics.period.endDate)}.
+              </p>
             ) : (
               topReceivables.map((item) => (
                 <button
@@ -338,7 +654,9 @@ export function DashboardView() {
           <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Ringkasan Utang Aktif</h2>
-              <p className="text-xs text-slate-500 mt-0.5">Kewajiban & pinjaman belum lunas</p>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Posisi per {formatDateID(metrics.period.endDate)} · Kewajiban belum lunas
+              </p>
             </div>
             <div className="text-right">
               <p className="font-mono text-lg font-semibold tabular-nums text-red-600">
@@ -357,7 +675,9 @@ export function DashboardView() {
 
           <div className="mt-3 divide-y divide-slate-100">
             {topPayables.length === 0 ? (
-              <p className="py-6 text-center text-xs text-slate-400">Tidak ada saldo utang aktif.</p>
+              <p className="py-6 text-center text-xs text-slate-400">
+                Tidak ada saldo utang aktif per {formatDateID(metrics.period.endDate)}.
+              </p>
             ) : (
               topPayables.map((item) => (
                 <button
@@ -382,12 +702,16 @@ export function DashboardView() {
         </div>
       </section>
 
-      {/* Recent 8 Transactions */}
+      {/* Recent Transactions Filtered by Selected Date Range */}
       <section className="rounded-lg border border-slate-200 bg-white">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4">
           <div>
             <h2 className="text-sm font-semibold text-slate-900">Transaksi Terbaru</h2>
-            <p className="text-xs text-slate-500">8 mutasi terakhir gabungan Setoran, Pengeluaran, dan Transfer</p>
+            <p className="text-xs text-slate-500">
+              {metrics.totalTransactionsInRange > 0
+                ? `Menampilkan ${metrics.recentTransactions.length} dari ${metrics.totalTransactionsInRange} mutasi (${periodRangeDisplay})`
+                : `Periode ${periodRangeDisplay}`}
+            </p>
           </div>
           <button
             type="button"
@@ -412,8 +736,22 @@ export function DashboardView() {
             <tbody className="divide-y divide-slate-100 text-sm">
               {metrics.recentTransactions.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-10 text-center text-xs text-slate-400">
-                    Belum ada transaksi tercatat.
+                  <td colSpan={4} className="py-10 px-5 text-center">
+                    <p className="text-sm font-medium text-slate-700">
+                      Tidak ada transaksi pada periode {periodRangeDisplay}
+                    </p>
+                    <p className="text-xs text-slate-400 mt-1">
+                      Coba pilih rentang waktu yang lebih luas atau catat transaksi baru.
+                    </p>
+                    {periodPreset !== '1m' && (
+                      <button
+                        type="button"
+                        onClick={() => setPeriodPreset('1m')}
+                        className="mt-3 inline-flex h-8 items-center justify-center rounded-lg border border-slate-300 bg-white px-3 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+                      >
+                        Kembali ke 1 Bulan Terakhir
+                      </button>
+                    )}
                   </td>
                 </tr>
               ) : (
@@ -462,8 +800,6 @@ export function DashboardView() {
                     >
                       {tx.kind === 'Setoran'
                         ? `+${formatIDR(tx.amount)}`
-                        : tx.kind === 'Pengeluaran'
-                        ? formatIDR(tx.amount)
                         : formatIDR(tx.amount)}
                     </td>
                   </tr>

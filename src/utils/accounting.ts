@@ -1560,42 +1560,340 @@ export function getGeneralLedgerForAccount(
   };
 }
 
-/**
- * Dashboard KPIs, 6-month Cash Flow series, Expense Composition donut, and Recent Transactions.
- */
-export function getDashboardMetrics(dataset: FinanceDataset, refDate: Date = new Date()) {
-  const y = refDate.getFullYear();
-  const m = refDate.getMonth();
+export type DashboardPeriodPreset = '1d' | '1w' | '1m' | '3m' | '1y' | 'custom';
 
-  const thisMonthStart = toISODate(new Date(y, m, 1));
-  const thisMonthEnd = toISODate(new Date(y, m + 1, 0));
-  const prevMonthStart = toISODate(new Date(y, m - 1, 1));
-  const prevMonthEnd = toISODate(new Date(y, m, 0));
+export interface DashboardDateRangeInput {
+  preset: DashboardPeriodPreset;
+  customStart?: string;
+  customEnd?: string;
+}
+
+export interface DashboardResolvedPeriod {
+  preset: DashboardPeriodPreset;
+  startDate: string;
+  endDate: string;
+  prevStartDate: string;
+  prevEndDate: string;
+  spanDays: number;
+  shortLabel: string;
+  comparisonLabel: string;
+  granularity: 'day' | 'week' | 'month';
+}
+
+export interface DashboardChartPoint {
+  label: string;
+  tooltipLabel: string;
+  pemasukan: number;
+  pengeluaran: number;
+  bersih: number;
+}
+
+function addCalendarDays(baseDate: Date, days: number): Date {
+  return new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + days);
+}
+
+function diffCalendarDaysInclusive(startISO: string, endISO: string): number {
+  const s = parseISODate(startISO);
+  const e = parseISODate(endISO);
+  const utcStart = Date.UTC(s.getFullYear(), s.getMonth(), s.getDate());
+  const utcEnd = Date.UTC(e.getFullYear(), e.getMonth(), e.getDate());
+  return Math.max(1, Math.round((utcEnd - utcStart) / 86_400_000) + 1);
+}
+
+function formatDayMonthID(iso: string): string {
+  const dt = parseISODate(iso);
+  return `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function formatDayMonthYearID(iso: string): string {
+  const dt = parseISODate(iso);
+  return `${String(dt.getDate()).padStart(2, '0')}/${String(dt.getMonth() + 1).padStart(2, '0')}/${dt.getFullYear()}`;
+}
+
+/**
+ * Resolve dashboard period presets (1 Hari, 1 Minggu, 1 Bulan, 3 Bulan, 1 Tahun, Kustom)
+ * along with an exact equal-length prior comparison period and adaptive chart granularity.
+ */
+export function resolveDashboardDateRange(
+  preset: DashboardPeriodPreset,
+  refDate: Date = new Date(),
+  customStart?: string,
+  customEnd?: string
+): DashboardResolvedPeriod {
+  const todayDate = new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate());
+  const todayISO = toISODate(todayDate);
+
+  let startDate = todayISO;
+  let endDate = todayISO;
+  let shortLabel = '1 Bulan';
+  let comparisonLabel = 'vs periode sebelumnya';
+  let granularity: 'day' | 'week' | 'month' = 'day';
+
+  switch (preset) {
+    case '1d': {
+      startDate = todayISO;
+      endDate = todayISO;
+      shortLabel = 'Hari Ini';
+      comparisonLabel = 'vs kemarin';
+      granularity = 'day';
+      break;
+    }
+    case '1w': {
+      startDate = toISODate(addCalendarDays(todayDate, -6));
+      endDate = todayISO;
+      shortLabel = '1 Minggu';
+      comparisonLabel = 'vs periode sebelumnya';
+      granularity = 'day';
+      break;
+    }
+    case '1m': {
+      startDate = toISODate(addCalendarDays(todayDate, -29));
+      endDate = todayISO;
+      shortLabel = '1 Bulan';
+      comparisonLabel = 'vs periode sebelumnya';
+      granularity = 'day';
+      break;
+    }
+    case '3m': {
+      startDate = toISODate(addCalendarDays(todayDate, -89));
+      endDate = todayISO;
+      shortLabel = '3 Bulan';
+      comparisonLabel = 'vs periode sebelumnya';
+      granularity = 'week';
+      break;
+    }
+    case '1y': {
+      const start1Y = new Date(todayDate.getFullYear(), todayDate.getMonth() - 11, 1);
+      startDate = toISODate(start1Y);
+      endDate = todayISO;
+      shortLabel = '1 Tahun';
+      comparisonLabel = 'vs periode sebelumnya';
+      granularity = 'month';
+      break;
+    }
+    case 'custom': {
+      const fallbackStart = toISODate(addCalendarDays(todayDate, -29));
+      let s = customStart && /^\d{4}-\d{2}-\d{2}$/.test(customStart) ? customStart : fallbackStart;
+      let e = customEnd && /^\d{4}-\d{2}-\d{2}$/.test(customEnd) ? customEnd : todayISO;
+      if (s > e) {
+        const tmp = s;
+        s = e;
+        e = tmp;
+      }
+      startDate = s;
+      endDate = e;
+      const customSpan = diffCalendarDaysInclusive(startDate, endDate);
+      granularity = customSpan <= 31 ? 'day' : customSpan <= 120 ? 'week' : 'month';
+      shortLabel =
+        startDate === endDate
+          ? formatDayMonthYearID(startDate)
+          : `${formatDayMonthID(startDate)} – ${formatDayMonthID(endDate)}`;
+      comparisonLabel = 'vs periode sebelumnya';
+      break;
+    }
+  }
+
+  const spanDays = diffCalendarDaysInclusive(startDate, endDate);
+  const startDt = parseISODate(startDate);
+  const prevEndDt = addCalendarDays(startDt, -1);
+  const prevStartDt = addCalendarDays(prevEndDt, -(spanDays - 1));
+
+  return {
+    preset,
+    startDate,
+    endDate,
+    prevStartDate: toISODate(prevStartDt),
+    prevEndDate: toISODate(prevEndDt),
+    spanDays,
+    shortLabel,
+    comparisonLabel,
+    granularity,
+  };
+}
+
+/**
+ * Build adaptive cash flow bar chart buckets (daily, weekly, or monthly) in a single pass.
+ */
+function buildDashboardCashFlowSeries(
+  dataset: FinanceDataset,
+  period: DashboardResolvedPeriod,
+  accMap: Map<string, Account>
+): DashboardChartPoint[] {
+  interface BucketDef {
+    start: string;
+    end: string;
+    label: string;
+    tooltipLabel: string;
+    pemasukan: number;
+    pengeluaran: number;
+  }
+
+  const buckets: BucketDef[] = [];
+  const startDt = parseISODate(period.startDate);
+  const endDt = parseISODate(period.endDate);
+
+  if (period.granularity === 'day') {
+    for (let i = 0; i < period.spanDays; i++) {
+      const dt = addCalendarDays(startDt, i);
+      const iso = toISODate(dt);
+      buckets.push({
+        start: iso,
+        end: iso,
+        label: formatDayMonthID(iso),
+        tooltipLabel: formatDayMonthYearID(iso),
+        pemasukan: 0,
+        pengeluaran: 0,
+      });
+    }
+  } else if (period.granularity === 'week') {
+    let cursor = startDt;
+    while (toISODate(cursor) <= period.endDate) {
+      const bucketStart = toISODate(cursor);
+      const rawEnd = addCalendarDays(cursor, 6);
+      const bucketEnd = toISODate(rawEnd) > period.endDate ? period.endDate : toISODate(rawEnd);
+      buckets.push({
+        start: bucketStart,
+        end: bucketEnd,
+        label: formatDayMonthID(bucketStart),
+        tooltipLabel:
+          bucketStart === bucketEnd
+            ? formatDayMonthYearID(bucketStart)
+            : `${formatDayMonthID(bucketStart)} – ${formatDayMonthYearID(bucketEnd)}`,
+        pemasukan: 0,
+        pengeluaran: 0,
+      });
+      cursor = addCalendarDays(cursor, 7);
+    }
+  } else {
+    let y = startDt.getFullYear();
+    let m = startDt.getMonth();
+    const endY = endDt.getFullYear();
+    const endM = endDt.getMonth();
+    while (y < endY || (y === endY && m <= endM)) {
+      const monthFirst = toISODate(new Date(y, m, 1));
+      const monthLast = toISODate(new Date(y, m + 1, 0));
+      const bucketStart = monthFirst < period.startDate ? period.startDate : monthFirst;
+      const bucketEnd = monthLast > period.endDate ? period.endDate : monthLast;
+      const monthLabel = formatMonthShortID(y, m);
+      buckets.push({
+        start: bucketStart,
+        end: bucketEnd,
+        label: monthLabel,
+        tooltipLabel: monthLabel,
+        pemasukan: 0,
+        pengeluaran: 0,
+      });
+      m += 1;
+      if (m > 11) {
+        m = 0;
+        y += 1;
+      }
+    }
+  }
+
+  const findBucket = (iso: string): BucketDef | undefined => {
+    const d = iso.slice(0, 10);
+    if (d < period.startDate || d > period.endDate) return undefined;
+    // Binary search over sorted non-overlapping buckets
+    let lo = 0;
+    let hi = buckets.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      const b = buckets[mid];
+      if (d < b.start) {
+        hi = mid - 1;
+      } else if (d > b.end) {
+        lo = mid + 1;
+      } else {
+        return b;
+      }
+    }
+    return undefined;
+  };
+
+  for (const dep of dataset.deposits) {
+    const bucket = findBucket(dep.transactionDate);
+    if (!bucket) continue;
+    const fromAcc = accMap.get(dep.fromAccount);
+    if (fromAcc && isIncomeType(fromAcc.accountType)) {
+      bucket.pemasukan += Number(dep.total) || 0;
+    }
+  }
+
+  for (const exp of dataset.expenses) {
+    const bucket = findBucket(exp.expenseDate);
+    if (!bucket) continue;
+    const expAcc = accMap.get(exp.expenseAccount);
+    if (!expAcc) continue;
+    if (isCogsType(expAcc.accountType) || isExpenseType(expAcc.accountType)) {
+      bucket.pengeluaran += Number(exp.expenseAmount) || 0;
+    }
+  }
+
+  for (const jl of dataset.journals) {
+    if (!journalMatchesBasis(jl, 'Akrual')) continue;
+    const bucket = findBucket(jl.journalDate);
+    if (!bucket) continue;
+    const acc = accMap.get(jl.accountName);
+    if (!acc) continue;
+    const debit = Number(jl.debit) || 0;
+    const credit = Number(jl.credit) || 0;
+    if (isIncomeType(acc.accountType)) {
+      bucket.pemasukan += credit - debit;
+    } else if (isCogsType(acc.accountType) || isExpenseType(acc.accountType)) {
+      bucket.pengeluaran += debit - credit;
+    }
+  }
+
+  return buckets.map((b) => ({
+    label: b.label,
+    tooltipLabel: b.tooltipLabel,
+    pemasukan: b.pemasukan,
+    pengeluaran: b.pengeluaran,
+    bersih: b.pemasukan - b.pengeluaran,
+  }));
+}
+
+/**
+ * Dashboard KPIs, adaptive Cash Flow series, Expense Composition donut,
+ * AR/AP summary as of endDate, and Recent Transactions filtered by the selected period.
+ */
+export function getDashboardMetrics(
+  dataset: FinanceDataset,
+  refDate: Date = new Date(),
+  periodInput: DashboardDateRangeInput = { preset: '1m' }
+) {
+  const period = resolveDashboardDateRange(
+    periodInput.preset,
+    refDate,
+    periodInput.customStart,
+    periodInput.customEnd
+  );
 
   const activeBanks = dataset.bankDetails.filter((b) => b.status === 'Active');
   const totalCash = activeBanks
     .filter((b) => b.accountType === 'Cash')
-    .reduce((s, b) => s + calculateBankAccountBalance(dataset, b.accountName), 0);
+    .reduce((s, b) => s + calculateBankAccountBalance(dataset, b.accountName, period.endDate), 0);
   const totalBank = activeBanks
     .filter((b) => b.accountType === 'Bank')
-    .reduce((s, b) => s + calculateBankAccountBalance(dataset, b.accountName), 0);
+    .reduce((s, b) => s + calculateBankAccountBalance(dataset, b.accountName, period.endDate), 0);
   const totalCashAndBank = totalCash + totalBank;
 
-  const prevMonthCashAndBank = activeBanks
+  const prevCashAndBank = activeBanks
     .filter((b) => b.accountType === 'Cash' || b.accountType === 'Bank')
-    .reduce((s, b) => s + calculateBankAccountBalance(dataset, b.accountName, prevMonthEnd), 0);
+    .reduce((s, b) => s + calculateBankAccountBalance(dataset, b.accountName, period.prevEndDate), 0);
 
   const currPnL = calculateProfitAndLoss(dataset, {
-    startDate: thisMonthStart,
-    endDate: thisMonthEnd,
+    startDate: period.startDate,
+    endDate: period.endDate,
     basis: 'Akrual',
     nonZeroOnly: false,
     collapseSubAccounts: false,
     compareWith: 'none',
   });
   const prevPnL = calculateProfitAndLoss(dataset, {
-    startDate: prevMonthStart,
-    endDate: prevMonthEnd,
+    startDate: period.prevStartDate,
+    endDate: period.prevEndDate,
     basis: 'Akrual',
     nonZeroOnly: false,
     collapseSubAccounts: false,
@@ -1614,39 +1912,23 @@ export function getDashboardMetrics(dataset: FinanceDataset, refDate: Date = new
     return ((curr - prev) / Math.abs(prev)) * 100;
   };
 
-  // 6-month Cash Flow chart
-  const sixMonths: Array<{ month: string; pemasukan: number; pengeluaran: number; bersih: number }> = [];
-  for (let i = 5; i >= 0; i--) {
-    const dt = new Date(y, m - i, 1);
-    const start = toISODate(dt);
-    const end = toISODate(new Date(dt.getFullYear(), dt.getMonth() + 1, 0));
-    const pnl = calculateProfitAndLoss(dataset, {
-      startDate: start,
-      endDate: end,
-      basis: 'Akrual',
-      nonZeroOnly: false,
-      collapseSubAccounts: true,
-      compareWith: 'none',
-    });
-    const exp = pnl.totalCogs + pnl.totalExpense;
-    sixMonths.push({
-      month: formatMonthShortID(dt.getFullYear(), dt.getMonth()),
-      pemasukan: pnl.totalIncome,
-      pengeluaran: exp,
-      bersih: pnl.totalIncome - exp,
-    });
-  }
-
-  // Expense composition by top-level parent category for current month
   const accMap = buildAccountMap(dataset.accounts);
+
+  // Adaptive Cash Flow series
+  const cashFlowSeries = buildDashboardCashFlowSeries(dataset, period, accMap);
+
+  // Expense composition by top-level parent category within selected range
   const categoryTotals = new Map<string, number>();
 
   for (const exp of dataset.expenses) {
-    if (!inDateRange(exp.expenseDate, thisMonthStart, thisMonthEnd)) continue;
+    if (!inDateRange(exp.expenseDate, period.startDate, period.endDate)) continue;
     const acc = accMap.get(exp.expenseAccount);
     if (!acc || (!isExpenseType(acc.accountType) && !isCogsType(acc.accountType))) continue;
     const topCategory = acc.parentAccount || acc.accountName;
-    categoryTotals.set(topCategory, (categoryTotals.get(topCategory) ?? 0) + (Number(exp.expenseAmount) || 0));
+    categoryTotals.set(
+      topCategory,
+      (categoryTotals.get(topCategory) ?? 0) + (Number(exp.expenseAmount) || 0)
+    );
   }
 
   const expenseComposition = Array.from(categoryTotals.entries())
@@ -1654,41 +1936,47 @@ export function getDashboardMetrics(dataset: FinanceDataset, refDate: Date = new
     .filter((item) => item.value > 0)
     .sort((a, b) => b.value - a.value);
 
-  // Recent 8 transactions combined (Deposits, Expenses, Transfers)
+  // Recent transactions filtered strictly within selected date range
   const combined: DashboardRecentTransaction[] = [
-    ...dataset.deposits.map((d) => ({
-      id: `dep-${d.rowIndex}`,
-      sheetKey: 'deposits' as const,
-      rowIndex: d.rowIndex,
-      date: d.transactionDate,
-      kind: 'Setoran' as const,
-      title: d.description || d.fromAccount,
-      subtitle: `${d.fromAccount} → ${d.toAccount}`,
-      accountName: d.toAccount,
-      amount: Number(d.total) || 0,
-    })),
-    ...dataset.expenses.map((e) => ({
-      id: `exp-${e.rowIndex}`,
-      sheetKey: 'expenses' as const,
-      rowIndex: e.rowIndex,
-      date: e.expenseDate,
-      kind: 'Pengeluaran' as const,
-      title: e.expenseDescription || e.expenseAccount,
-      subtitle: `${e.expenseAccount} · ${e.paidThrough}`,
-      accountName: e.paidThrough,
-      amount: -(Number(e.expenseAmount) || 0),
-    })),
-    ...dataset.transfers.map((t) => ({
-      id: `tr-${t.rowIndex}`,
-      sheetKey: 'transfers' as const,
-      rowIndex: t.rowIndex,
-      date: t.transactionDate,
-      kind: 'Transfer' as const,
-      title: t.description || `Transfer Dana`,
-      subtitle: `${t.fromAccount} → ${t.toAccount}`,
-      accountName: t.fromAccount,
-      amount: Number(t.total) || 0,
-    })),
+    ...dataset.deposits
+      .filter((d) => inDateRange(d.transactionDate, period.startDate, period.endDate))
+      .map((d) => ({
+        id: `dep-${d.rowIndex}`,
+        sheetKey: 'deposits' as const,
+        rowIndex: d.rowIndex,
+        date: d.transactionDate,
+        kind: 'Setoran' as const,
+        title: d.description || d.fromAccount,
+        subtitle: `${d.fromAccount} → ${d.toAccount}`,
+        accountName: d.toAccount,
+        amount: Number(d.total) || 0,
+      })),
+    ...dataset.expenses
+      .filter((e) => inDateRange(e.expenseDate, period.startDate, period.endDate))
+      .map((e) => ({
+        id: `exp-${e.rowIndex}`,
+        sheetKey: 'expenses' as const,
+        rowIndex: e.rowIndex,
+        date: e.expenseDate,
+        kind: 'Pengeluaran' as const,
+        title: e.expenseDescription || e.expenseAccount,
+        subtitle: `${e.expenseAccount} · ${e.paidThrough}`,
+        accountName: e.paidThrough,
+        amount: -(Number(e.expenseAmount) || 0),
+      })),
+    ...dataset.transfers
+      .filter((t) => inDateRange(t.transactionDate, period.startDate, period.endDate))
+      .map((t) => ({
+        id: `tr-${t.rowIndex}`,
+        sheetKey: 'transfers' as const,
+        rowIndex: t.rowIndex,
+        date: t.transactionDate,
+        kind: 'Transfer' as const,
+        title: t.description || `Transfer Dana`,
+        subtitle: `${t.fromAccount} → ${t.toAccount}`,
+        accountName: t.fromAccount,
+        amount: Number(t.total) || 0,
+      })),
   ];
 
   combined.sort((a, b) => {
@@ -1697,22 +1985,25 @@ export function getDashboardMetrics(dataset: FinanceDataset, refDate: Date = new
     return b.rowIndex - a.rowIndex;
   });
 
-  const arAp = calculateArApSummary(dataset);
+  // AR/AP summary as of period endDate
+  const arAp = calculateArApSummary(dataset, period.endDate);
 
   return {
+    period,
     totalCash,
     totalBank,
     totalCashAndBank,
-    cashAndBankChangePct: calcPct(totalCashAndBank, prevMonthCashAndBank),
+    cashAndBankChangePct: calcPct(totalCashAndBank, prevCashAndBank),
     currIncome,
     incomeChangePct: calcPct(currIncome, prevIncome),
     currExpense,
     expenseChangePct: calcPct(currExpense, prevExpense),
     currNetCashFlow,
     netCashFlowChangePct: calcPct(currNetCashFlow, prevNetCashFlow),
-    sixMonths,
+    cashFlowSeries,
     expenseComposition,
     recentTransactions: combined.slice(0, 8),
+    totalTransactionsInRange: combined.length,
     arAp,
   };
 }

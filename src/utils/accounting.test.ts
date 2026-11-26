@@ -288,3 +288,142 @@ test('filterOpeningBalanceJournals extracts JRN-OPENING and Saldo Awal entries a
   assert.equal(result.totalCredit, 7175144);
   assert.equal(result.isBalanced, true);
 });
+
+test('resolveDashboardDateRange computes exact ranges, prior equal-length periods, and adaptive granularities', async () => {
+  const { resolveDashboardDateRange } = await import('./accounting');
+  const ref = new Date(2026, 10, 26); // 2026-11-26
+
+  const d1 = resolveDashboardDateRange('1d', ref);
+  assert.equal(d1.startDate, '2026-11-26');
+  assert.equal(d1.endDate, '2026-11-26');
+  assert.equal(d1.prevStartDate, '2026-11-25');
+  assert.equal(d1.prevEndDate, '2026-11-25');
+  assert.equal(d1.spanDays, 1);
+  assert.equal(d1.granularity, 'day');
+
+  const w1 = resolveDashboardDateRange('1w', ref);
+  assert.equal(w1.startDate, '2026-11-20');
+  assert.equal(w1.endDate, '2026-11-26');
+  assert.equal(w1.prevStartDate, '2026-11-13');
+  assert.equal(w1.prevEndDate, '2026-11-19');
+  assert.equal(w1.spanDays, 7);
+  assert.equal(w1.granularity, 'day');
+
+  const m1 = resolveDashboardDateRange('1m', ref);
+  assert.equal(m1.startDate, '2026-10-28');
+  assert.equal(m1.endDate, '2026-11-26');
+  assert.equal(m1.prevStartDate, '2026-09-28');
+  assert.equal(m1.prevEndDate, '2026-10-27');
+  assert.equal(m1.spanDays, 30);
+  assert.equal(m1.granularity, 'day');
+
+  const m3 = resolveDashboardDateRange('3m', ref);
+  assert.equal(m3.spanDays, 90);
+  assert.equal(m3.granularity, 'week');
+
+  const y1 = resolveDashboardDateRange('1y', ref);
+  assert.equal(y1.startDate, '2025-12-01');
+  assert.equal(y1.endDate, '2026-11-26');
+  assert.equal(y1.granularity, 'month');
+
+  // Reversed custom dates are automatically normalized
+  const customSwapped = resolveDashboardDateRange('custom', ref, '2026-11-20', '2026-11-10');
+  assert.equal(customSwapped.startDate, '2026-11-10');
+  assert.equal(customSwapped.endDate, '2026-11-20');
+  assert.equal(customSwapped.spanDays, 11);
+  assert.equal(customSwapped.prevStartDate, '2026-10-30');
+  assert.equal(customSwapped.prevEndDate, '2026-11-09');
+  assert.equal(customSwapped.granularity, 'day');
+
+  const customMid = resolveDashboardDateRange('custom', ref, '2026-09-01', '2026-11-15');
+  assert.equal(customMid.granularity, 'week');
+
+  const customLong = resolveDashboardDateRange('custom', ref, '2026-01-01', '2026-11-26');
+  assert.equal(customLong.granularity, 'month');
+});
+
+test('getDashboardMetrics filters KPIs, charts, AR/AP as-of endDate, and recent transactions accurately', async () => {
+  const { getDashboardMetrics } = await import('./accounting');
+  const ds = createDemoDataset();
+  const ref = new Date(2026, 10, 26); // 2026-11-26
+
+  // Custom range ending Oct 31 (before Nov transactions)
+  const octMetrics = getDashboardMetrics(ds, ref, {
+    preset: 'custom',
+    customStart: '2026-10-01',
+    customEnd: '2026-10-31',
+  });
+
+  // Series bucket sums must match KPI totals exactly
+  const seriesIncome = octMetrics.cashFlowSeries.reduce((s, p) => s + p.pemasukan, 0);
+  const seriesExpense = octMetrics.cashFlowSeries.reduce((s, p) => s + p.pengeluaran, 0);
+  assert.equal(seriesIncome, octMetrics.currIncome);
+  assert.equal(seriesExpense, octMetrics.currExpense);
+
+  // Every recent transaction must lie strictly inside [2026-10-01, 2026-10-31]
+  for (const tx of octMetrics.recentTransactions) {
+    assert.ok(tx.date >= '2026-10-01' && tx.date <= '2026-10-31', `Tx ${tx.id} date ${tx.date} out of range`);
+  }
+
+  // AR/AP as of Oct 31: Arif was lent 900,000 on Oct 20 and didn't repay 400,000 until Nov 18!
+  const arifOct = octMetrics.arAp.receivables.find((r) => r.accountName === 'Piutang - Arif');
+  assert.ok(arifOct);
+  assert.equal(arifOct.balance, 900000);
+
+  // Compare with 1m ending Nov 26: Arif balance should drop to 500,000 after Nov 18 repayment
+  const novMetrics = getDashboardMetrics(ds, ref, { preset: '1m' });
+  const arifNov = novMetrics.arAp.receivables.find((r) => r.accountName === 'Piutang - Arif');
+  assert.ok(arifNov);
+  assert.equal(arifNov.balance, 500000);
+});
+
+test('dashboardPrivacy toggles global/individual cards and persists in localStorage', async () => {
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, 'localStorage', {
+    value: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        store.set(k, v);
+      },
+      removeItem: (k: string) => {
+        store.delete(k);
+      },
+      clear: () => {
+        store.clear();
+      },
+      key: () => null,
+      length: 0,
+    },
+    configurable: true,
+    writable: true,
+  });
+
+  const privacy = await import('./dashboardPrivacy');
+
+  let state = privacy.loadKpiPrivacyState();
+  assert.equal(privacy.isAllKpiHidden(state), false);
+
+  // Global hide
+  state = privacy.toggleAllKpiPrivacy(state);
+  assert.equal(privacy.isAllKpiHidden(state), true);
+
+  // Peek a single card while others stay hidden
+  state = privacy.toggleSingleKpiPrivacy(state, 'cashAndBank');
+  assert.equal(state.cashAndBank, false);
+  assert.equal(state.income, true);
+  assert.equal(state.expense, true);
+  assert.equal(state.netCashFlow, true);
+  assert.equal(privacy.isAllKpiHidden(state), false);
+
+  // Save & reload from localStorage
+  privacy.saveKpiPrivacyState(state);
+  const reloaded = privacy.loadKpiPrivacyState();
+  assert.deepEqual(reloaded, state);
+
+  // Global toggle when partially hidden hides all again; toggling once more reveals all
+  const allHiddenAgain = privacy.toggleAllKpiPrivacy(reloaded);
+  assert.equal(privacy.isAllKpiHidden(allHiddenAgain), true);
+  const allVisibleAgain = privacy.toggleAllKpiPrivacy(allHiddenAgain);
+  assert.deepEqual(allVisibleAgain, privacy.DEFAULT_KPI_PRIVACY);
+});
+
