@@ -1,0 +1,6 @@
+{
+  "name": "Ucup Finance",
+  "description": "Aplikasi manajemen keuangan pribadi dan usaha kecil terinspirasi Zoho Books dengan integrasi dua arah Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
