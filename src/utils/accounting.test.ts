@@ -427,3 +427,39 @@ test('dashboardPrivacy toggles global/individual cards and persists in localStor
   assert.deepEqual(allVisibleAgain, privacy.DEFAULT_KPI_PRIVACY);
 });
 
+test('getEligibleExpenseAccounts, DepositSourceAccounts, and TransferAccounts include Other Liability Utang and Piutang leaf accounts', async () => {
+  const {
+    getEligibleExpenseAccounts,
+    getEligibleDepositSourceAccounts,
+    getEligibleTransferAccounts,
+  } = await import('./accounting');
+
+  const sampleAccounts = [
+    { accountId: '1', accountName: 'BSI - Pribadi', accountCode: '', description: '', accountType: 'Bank' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: '' },
+    { accountId: '2', accountName: 'Konsumsi', accountCode: '', description: '', accountType: 'Expense' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: '' },
+    { accountId: '3', accountName: 'Gaji.', accountCode: '', description: '', accountType: 'Income' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: '' },
+    { accountId: '4', accountName: 'Piutang', accountCode: '', description: '', accountType: 'Other Current Asset' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: '' },
+    { accountId: '5', accountName: 'Piutang - Arif', accountCode: '', description: '', accountType: 'Other Current Asset' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: 'Piutang' },
+    { accountId: '6', accountName: 'Piutang Dagang', accountCode: '', description: '', accountType: 'Accounts Receivable' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: '' },
+    { accountId: '7', accountName: 'Utang', accountCode: '', description: '', accountType: 'Other Liability' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: '' },
+    { accountId: '8', accountName: 'Utang - Ibu', accountCode: '', description: '', accountType: 'Other Liability' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: 'Utang' },
+    { accountId: '9', accountName: 'Utang - Sinemus', accountCode: '', description: '', accountType: 'Other Liability' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: 'Utang' },
+    { accountId: '10', accountName: 'Utang Dagang', accountCode: '', description: '', accountType: 'Accounts Payable' as const, accountStatus: 'Active' as const, currency: 'IDR', parentAccount: '' },
+  ];
+
+  const expNames = getEligibleExpenseAccounts(sampleAccounts).map((a) => a.accountName);
+  const depNames = getEligibleDepositSourceAccounts(sampleAccounts).map((a) => a.accountName);
+  const trNames = getEligibleTransferAccounts(sampleAccounts).map((a) => a.accountName);
+
+  for (const list of [expNames, depNames, trNames]) {
+    assert.ok(list.includes('Utang - Ibu'), 'Must include Utang - Ibu (Other Liability)');
+    assert.ok(list.includes('Utang - Sinemus'), 'Must include Utang - Sinemus (Other Liability)');
+    assert.ok(list.includes('Utang Dagang'), 'Must include Utang Dagang (Accounts Payable)');
+    assert.ok(list.includes('Piutang - Arif'), 'Must include Piutang - Arif');
+    assert.ok(list.includes('Piutang Dagang'), 'Must include Piutang Dagang (Accounts Receivable)');
+    assert.ok(!list.includes('Utang'), 'Must exclude parent container Utang when children exist');
+    assert.ok(!list.includes('Piutang'), 'Must exclude parent container Piutang when children exist');
+  }
+});
+
+

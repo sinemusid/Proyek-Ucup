@@ -2,7 +2,15 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, X, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
 import type { BankDetail } from '../types/finance';
-import { calculateBankAccountBalance } from '../utils/accounting';
+import {
+  calculateBankAccountBalance,
+  getEligibleDepositSourceAccounts,
+  getEligibleExpenseAccounts,
+  getEligibleTransferAccounts,
+  isPayableAccount,
+  isReceivableAccount,
+  isSavingsAccount,
+} from '../utils/accounting';
 import { formatDateID, formatIDR, getTodayISO } from '../utils/formatters';
 
 function ModalBackdrop({
@@ -65,27 +73,21 @@ function ExpenseModal({ defaultAccount }: { defaultAccount?: string }) {
     [dataset.bankDetails]
   );
 
-  // Group expense & asset accounts by Parent Account for Zoho-style grouped dropdown
+  // Group expense, asset, piutang & utang accounts by Parent Account for Zoho-style grouped dropdown
   const groupedExpenseAccounts = useMemo(() => {
-    const eligible = dataset.accounts.filter(
-      (a) =>
-        a.accountStatus === 'Active' &&
-        (a.accountType === 'Expense' ||
-          a.accountType === 'Other Expense' ||
-          a.accountType === 'Cost Of Goods Sold' ||
-          a.accountType === 'Other Current Asset' ||
-          a.accountType === 'Fixed Asset')
-    );
-    // Exclude parent container accounts that have children so users pick leaf accounts,
-    // while keeping standalone accounts without children.
-    const parentNames = new Set(eligible.map((a) => a.parentAccount).filter(Boolean));
+    const eligible = getEligibleExpenseAccounts(dataset.accounts);
     const groups = new Map<string, string[]>();
 
     for (const acc of eligible) {
-      if (parentNames.has(acc.accountName)) continue;
       const groupName =
         acc.parentAccount ||
-        (acc.accountType === 'Other Current Asset' || acc.accountType === 'Fixed Asset'
+        (isPayableAccount(acc, acc.accountName)
+          ? 'Utang / Kewajiban'
+          : isReceivableAccount(acc, acc.accountName)
+          ? 'Piutang'
+          : acc.accountType === 'Other Current Asset' ||
+            acc.accountType === 'Fixed Asset' ||
+            acc.accountType === 'Stock'
           ? 'Aset (Non-Beban)'
           : acc.accountType === 'Cost Of Goods Sold'
           ? 'Harga Pokok Penjualan'
@@ -374,19 +376,31 @@ function DepositModal({
     [dataset.bankDetails]
   );
 
-  const sourceAccounts = useMemo(() => {
-    const eligible = dataset.accounts.filter(
-      (a) =>
-        a.accountStatus === 'Active' &&
-        (a.accountType === 'Income' ||
-          a.accountType === 'Other Income' ||
-          a.accountType === 'Other Current Asset' ||
-          a.accountType === 'Other Current Liability' ||
-          a.accountType === 'Equity')
-    );
-    const parentNames = new Set(eligible.map((a) => a.parentAccount).filter(Boolean));
-    return eligible.filter((a) => !parentNames.has(a.accountName));
-  }, [dataset.accounts]);
+  const sourceAccounts = useMemo(
+    () => getEligibleDepositSourceAccounts(dataset.accounts),
+    [dataset.accounts]
+  );
+
+  const groupedSourceAccounts = useMemo(() => {
+    const order = ['Pendapatan', 'Piutang', 'Utang / Pinjaman Masuk', 'Tabungan & Aset', 'Ekuitas & Lainnya'];
+    const groups = new Map<string, typeof sourceAccounts>();
+    for (const label of order) groups.set(label, []);
+
+    for (const acc of sourceAccounts) {
+      let bucket = 'Ekuitas & Lainnya';
+      if (acc.accountType === 'Income' || acc.accountType === 'Other Income') {
+        bucket = 'Pendapatan';
+      } else if (isReceivableAccount(acc, acc.accountName)) {
+        bucket = 'Piutang';
+      } else if (isPayableAccount(acc, acc.accountName)) {
+        bucket = 'Utang / Pinjaman Masuk';
+      } else if (isSavingsAccount(acc, acc.accountName) || acc.accountType === 'Other Current Asset') {
+        bucket = 'Tabungan & Aset';
+      }
+      groups.get(bucket)!.push(acc);
+    }
+    return Array.from(groups.entries()).filter(([, list]) => list.length > 0);
+  }, [sourceAccounts]);
 
   const [transactionDate, setTransactionDate] = useState(getTodayISO());
   const [fromAccount, setFromAccount] = useState(
@@ -478,10 +492,14 @@ function DepositModal({
               onChange={(e) => setFromAccount(e.target.value)}
               className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none"
             >
-              {sourceAccounts.map((acc) => (
-                <option key={acc.accountId || acc.accountName} value={acc.accountName}>
-                  {acc.parentAccount ? `${acc.parentAccount} — ${acc.accountName}` : acc.accountName}
-                </option>
+              {groupedSourceAccounts.map(([groupLabel, accs]) => (
+                <optgroup key={groupLabel} label={groupLabel}>
+                  {accs.map((acc) => (
+                    <option key={acc.accountId || acc.accountName} value={acc.accountName}>
+                      {acc.parentAccount ? `${acc.parentAccount} — ${acc.accountName}` : acc.accountName}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </div>
@@ -582,24 +600,45 @@ function TransferModal({
 }) {
   const { dataset, addTransfer, setActiveModal, isSubmitting } = useFinance();
 
-  const transferableAccounts = useMemo(() => {
-    const eligible = dataset.accounts.filter(
-      (a) =>
-        a.accountStatus === 'Active' &&
-        (a.accountType === 'Bank' ||
-          a.accountType === 'Cash' ||
-          a.accountType === 'Credit Card' ||
-          a.accountType === 'Other Current Asset' ||
-          a.accountType === 'Other Current Liability' ||
-          a.accountType === 'Long Term Liability')
-    );
-    const parentNames = new Set(eligible.map((a) => a.parentAccount).filter(Boolean));
-    return eligible.filter((a) => !parentNames.has(a.accountName));
-  }, [dataset.accounts]);
+  const transferableAccounts = useMemo(
+    () => getEligibleTransferAccounts(dataset.accounts),
+    [dataset.accounts]
+  );
 
-  const initialFrom = defaultFromAccount || transferableAccounts[0]?.accountName || 'BSI - Pribadi';
+  const groupedTransferAccounts = useMemo(() => {
+    const order = ['Bank & Kas', 'Tabungan', 'Piutang', 'Utang', 'Aset & Kewajiban Lainnya'];
+    const groups = new Map<string, typeof transferableAccounts>();
+    for (const label of order) groups.set(label, []);
+
+    for (const acc of transferableAccounts) {
+      let bucket = 'Aset & Kewajiban Lainnya';
+      if (acc.accountType === 'Bank' || acc.accountType === 'Cash' || acc.accountType === 'Credit Card') {
+        bucket = 'Bank & Kas';
+      } else if (isSavingsAccount(acc, acc.accountName)) {
+        bucket = 'Tabungan';
+      } else if (isReceivableAccount(acc, acc.accountName)) {
+        bucket = 'Piutang';
+      } else if (isPayableAccount(acc, acc.accountName)) {
+        bucket = 'Utang';
+      }
+      groups.get(bucket)!.push(acc);
+    }
+    return Array.from(groups.entries()).filter(([, list]) => list.length > 0);
+  }, [transferableAccounts]);
+
+  const primaryBankName = dataset.bankDetails.find((b) => b.status === 'Active' && b.isPrimary)?.accountName;
+  const bankCashList = transferableAccounts.filter(
+    (a) => a.accountType === 'Bank' || a.accountType === 'Cash'
+  );
+  const initialFrom =
+    defaultFromAccount ||
+    primaryBankName ||
+    bankCashList[0]?.accountName ||
+    transferableAccounts[0]?.accountName ||
+    'BSI - Pribadi';
   const initialTo =
     defaultToAccount ||
+    bankCashList.find((a) => a.accountName !== initialFrom)?.accountName ||
     transferableAccounts.find((a) => a.accountName !== initialFrom)?.accountName ||
     'Dana';
 
@@ -693,10 +732,14 @@ function TransferModal({
               onChange={(e) => setFromAccount(e.target.value)}
               className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none"
             >
-              {transferableAccounts.map((acc) => (
-                <option key={acc.accountId || acc.accountName} value={acc.accountName}>
-                  {acc.parentAccount ? `${acc.parentAccount} — ${acc.accountName}` : acc.accountName}
-                </option>
+              {groupedTransferAccounts.map(([groupLabel, accs]) => (
+                <optgroup key={groupLabel} label={groupLabel}>
+                  {accs.map((acc) => (
+                    <option key={acc.accountId || acc.accountName} value={acc.accountName}>
+                      {acc.parentAccount ? `${acc.parentAccount} — ${acc.accountName}` : acc.accountName}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </div>
@@ -711,10 +754,14 @@ function TransferModal({
               onChange={(e) => setToAccount(e.target.value)}
               className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 bg-white px-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none"
             >
-              {transferableAccounts.map((acc) => (
-                <option key={acc.accountId || acc.accountName} value={acc.accountName}>
-                  {acc.parentAccount ? `${acc.parentAccount} — ${acc.accountName}` : acc.accountName}
-                </option>
+              {groupedTransferAccounts.map(([groupLabel, accs]) => (
+                <optgroup key={groupLabel} label={groupLabel}>
+                  {accs.map((acc) => (
+                    <option key={acc.accountId || acc.accountName} value={acc.accountName}>
+                      {acc.parentAccount ? `${acc.parentAccount} — ${acc.accountName}` : acc.accountName}
+                    </option>
+                  ))}
+                </optgroup>
               ))}
             </select>
           </div>

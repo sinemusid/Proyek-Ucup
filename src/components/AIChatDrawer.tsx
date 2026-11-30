@@ -26,6 +26,7 @@ import {
   validateDraftTransaction,
   type DraftTransaction,
 } from '../utils/aiTransaction';
+import { getEligibleTransferAccounts } from '../utils/accounting';
 import { formatDateID, formatIDR, getTodayISO } from '../utils/formatters';
 
 interface ChatMessage {
@@ -124,6 +125,17 @@ export function AIChatDrawer() {
   const allAccountNames = useMemo(
     () => accountLists.allAccounts.map((a) => a.name),
     [accountLists]
+  );
+
+  const transferableAccountNames = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...accountLists.bankAccounts,
+          ...getEligibleTransferAccounts(dataset.accounts).map((a) => a.accountName),
+        ])
+      ),
+    [accountLists.bankAccounts, dataset.accounts]
   );
 
   useEffect(() => {
@@ -815,7 +827,9 @@ export function AIChatDrawer() {
                                           }
                                           className={inputClasses}
                                         >
-                                          {accountLists.bankAccounts.map((acc) => (
+                                          {Array.from(
+                                            new Set([draft.fromAccount, ...transferableAccountNames].filter(Boolean))
+                                          ).map((acc) => (
                                             <option key={acc} value={acc}>
                                               {acc}
                                             </option>
@@ -824,7 +838,7 @@ export function AIChatDrawer() {
                                       </div>
                                       <div className="min-w-0">
                                         <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                                          Ke Rekening
+                                          Ke Akun
                                         </label>
                                         <select
                                           value={draft.toAccount}
@@ -837,7 +851,9 @@ export function AIChatDrawer() {
                                           }
                                           className={inputClasses}
                                         >
-                                          {accountLists.bankAccounts.map((acc) => (
+                                          {Array.from(
+                                            new Set([draft.toAccount, ...transferableAccountNames].filter(Boolean))
+                                          ).map((acc) => (
                                             <option key={acc} value={acc}>
                                               {acc}
                                             </option>

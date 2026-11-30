@@ -2040,3 +2040,71 @@ export function filterOpeningBalanceJournals(journals: JournalLine[]): {
     isBalanced: Math.round(totalDebit - totalCredit) === 0,
   };
 }
+
+const LIABILITY_TYPES = new Set([
+  'Accounts Payable',
+  'Other Current Liability',
+  'Other Liability',
+  'Long Term Liability',
+]);
+
+const RECEIVABLE_AND_CURRENT_ASSET_TYPES = new Set([
+  'Accounts Receivable',
+  'Other Current Asset',
+]);
+
+function filterLeafAccounts(accounts: Account[]): Account[] {
+  const parentNames = new Set(accounts.map((a) => a.parentAccount).filter(Boolean));
+  return accounts.filter((a) => !parentNames.has(a.accountName));
+}
+
+/**
+ * Eligible target accounts for Pengeluaran (Expenses, COGS, Assets, Piutang, and Utang/Liabilities).
+ */
+export function getEligibleExpenseAccounts(accounts: Account[]): Account[] {
+  const eligible = accounts.filter(
+    (a) =>
+      a.accountStatus === 'Active' &&
+      (a.accountType === 'Expense' ||
+        a.accountType === 'Other Expense' ||
+        a.accountType === 'Cost Of Goods Sold' ||
+        a.accountType === 'Fixed Asset' ||
+        a.accountType === 'Stock' ||
+        RECEIVABLE_AND_CURRENT_ASSET_TYPES.has(a.accountType) ||
+        LIABILITY_TYPES.has(a.accountType))
+  );
+  return filterLeafAccounts(eligible);
+}
+
+/**
+ * Eligible source accounts ("Dari Akun") for Setoran (Income, Piutang, Utang/Pinjaman Masuk, Aset, Ekuitas).
+ */
+export function getEligibleDepositSourceAccounts(accounts: Account[]): Account[] {
+  const eligible = accounts.filter(
+    (a) =>
+      a.accountStatus === 'Active' &&
+      (a.accountType === 'Income' ||
+        a.accountType === 'Other Income' ||
+        a.accountType === 'Equity' ||
+        RECEIVABLE_AND_CURRENT_ASSET_TYPES.has(a.accountType) ||
+        LIABILITY_TYPES.has(a.accountType))
+  );
+  return filterLeafAccounts(eligible);
+}
+
+/**
+ * Eligible accounts ("Dari Akun" & "Ke Akun") for Transfer Dana (Bank, Kas, Kartu Kredit, Tabungan, Piutang, Utang).
+ */
+export function getEligibleTransferAccounts(accounts: Account[]): Account[] {
+  const eligible = accounts.filter(
+    (a) =>
+      a.accountStatus === 'Active' &&
+      (a.accountType === 'Bank' ||
+        a.accountType === 'Cash' ||
+        a.accountType === 'Credit Card' ||
+        RECEIVABLE_AND_CURRENT_ASSET_TYPES.has(a.accountType) ||
+        LIABILITY_TYPES.has(a.accountType))
+  );
+  return filterLeafAccounts(eligible);
+}
+

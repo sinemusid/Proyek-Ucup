@@ -5,6 +5,7 @@ import type {
   AddTransferPayload,
   FinanceDataset,
 } from '../types/finance';
+import { getEligibleTransferAccounts } from './accounting';
 
 export type DraftTransactionKind = 'expense' | 'deposit' | 'transfer' | 'journal';
 
@@ -278,9 +279,15 @@ export function normalizeAIDrafts(
     }
 
     if (kind === 'transfer') {
-      const fromAccount = resolveClosestAccountName(raw.fromAccount, ctx.bankAccounts, defaultBank);
-      const fallbackTo = ctx.bankAccounts.find((b) => b !== fromAccount) ?? '';
-      const toAccount = resolveClosestAccountName(raw.toAccount, ctx.bankAccounts, fallbackTo);
+      const transferPool = Array.from(
+        new Set([
+          ...ctx.bankAccounts,
+          ...getEligibleTransferAccounts(dataset.accounts).map((a) => a.accountName),
+        ])
+      );
+      const fromAccount = resolveClosestAccountName(raw.fromAccount, transferPool, defaultBank);
+      const fallbackTo = transferPool.find((b) => b !== fromAccount) ?? '';
+      const toAccount = resolveClosestAccountName(raw.toAccount, transferPool, fallbackTo);
       drafts.push({
         id,
         kind: 'transfer',
