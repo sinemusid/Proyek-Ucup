@@ -2,9 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BookOpen,
+  Calendar,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  ChevronUp,
+  GripVertical,
+  Pencil,
   Plus,
   Search,
   Trash2,
@@ -12,6 +16,12 @@ import {
 import { useFinance } from '../context/FinanceContext';
 import type { JournalLine, JournalStatus, ReportingMethod } from '../types/finance';
 import { formatDateID, formatIDR, getTodayISO } from '../utils/formatters';
+import {
+  compareSameDayChronological,
+  formatDateDividerLabel,
+  groupByDateSections,
+  type OrderableRowRef,
+} from '../utils/transactionOrder';
 
 interface GroupedJournal {
   journalId: string;
@@ -31,20 +41,36 @@ interface GroupedJournal {
 export function ManualJournalsView() {
   const {
     dataset,
+    txOrderMap,
     addJournal,
+    updateJournal,
+    reorderTransaction,
     deleteTransactionRow,
     requestConfirm,
     isSubmitting,
     pendingJournalDraft,
+    pendingJournalEdit,
     consumeJournalDraft,
+    consumeJournalEdit,
   } = useFinance();
 
   const [mode, setMode] = useState<'list' | 'create'>('list');
+  const [editingJournal, setEditingJournal] = useState<{
+    journalId: string;
+    journalNumber: number;
+    oldRowIndices: number[];
+  } | null>(null);
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'Published' | 'Draft'>('ALL');
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    type: 'row' | 'divider';
+    keyOrDate: string;
+    position?: 'before' | 'after';
+  } | null>(null);
 
-  // Group flat journal lines by journalId
+  // Group flat journal lines by journalId and sort respecting txOrderMap (newest-first)
   const groupedJournals = useMemo<GroupedJournal[]>(() => {
     const map = new Map<string, GroupedJournal>();
     for (const line of dataset.journals) {
@@ -73,9 +99,19 @@ export function ManualJournalsView() {
     }
     return Array.from(map.values()).sort((a, b) => {
       const cmp = b.journalDate.localeCompare(a.journalDate);
-      return cmp !== 0 ? cmp : b.journalNumber - a.journalNumber;
+      if (cmp !== 0) return cmp;
+      return -compareSameDayChronological(
+        a.journalDate.slice(0, 10),
+        `jrn-${a.journalId}`,
+        `jrn-${b.journalId}`,
+        a.journalNumber,
+        b.journalNumber,
+        a.lines[0]?.rowIndex ?? a.journalNumber,
+        b.lines[0]?.rowIndex ?? b.journalNumber,
+        txOrderMap
+      );
     });
-  }, [dataset.journals]);
+  }, [dataset.journals, txOrderMap]);
 
   const nextJournalNumber = useMemo(
     () => groupedJournals.reduce((max, j) => Math.max(max, j.journalNumber), 0) + 1,
@@ -98,6 +134,20 @@ export function ManualJournalsView() {
       return true;
     });
   }, [groupedJournals, statusFilter, searchTerm]);
+
+  const journalDateSections = useMemo(
+    () => groupByDateSections(filteredJournals, (j) => j.journalDate),
+    [filteredJournals]
+  );
+
+  const journalOrderRefs = useMemo<OrderableRowRef[]>(
+    () =>
+      filteredJournals.map((j) => ({
+        key: `jrn-${j.journalId}`,
+        date: j.journalDate,
+      })),
+    [filteredJournals]
+  );
 
   // Create Form State
   const [journalDate, setJournalDate] = useState(getTodayISO());
@@ -131,6 +181,7 @@ export function ManualJournalsView() {
   const isBalanced = totalDebit > 0 && Math.round(difference) === 0;
 
   const resetForm = () => {
+    setEditingJournal(null);
     setJournalDate(getTodayISO());
     setReversingDate('');
     setAutoPublishReverse(false);
@@ -149,6 +200,39 @@ export function ManualJournalsView() {
     setMode('create');
   };
 
+  const populateEditFromLines = (targetLines: JournalLine[]) => {
+    if (targetLines.length === 0) return;
+    const head = targetLines[0];
+    const revRaw = head.reversingDate || '';
+    const isAuto = revRaw.includes('(Auto)');
+    const cleanRev = revRaw.replace(/\s*\(Auto\)\s*/i, '').trim();
+
+    setEditingJournal({
+      journalId: head.journalId,
+      journalNumber: head.journalNumber,
+      oldRowIndices: targetLines.map((l) => l.rowIndex).filter((v): v is number => typeof v === 'number'),
+    });
+    setJournalDate(head.journalDate || getTodayISO());
+    setReversingDate(cleanRev);
+    setAutoPublishReverse(isAuto);
+    setReferenceNumber(head.referenceNumber || '');
+    setNotes(head.notes || '');
+    setReportingMethod(
+      (head.reportingMethod as ReportingMethod) || 'Akrual maupun Kas'
+    );
+    setLines(
+      targetLines.map((l, idx) => ({
+        id: `jl-edit-${Date.now()}-${idx}`,
+        accountName: l.accountName,
+        lineDescription: l.lineDescription || '',
+        debit: l.debit > 0 ? String(l.debit) : '',
+        credit: l.credit > 0 ? String(l.credit) : '',
+      }))
+    );
+    setFormError('');
+    setMode('create');
+  };
+
   useEffect(() => {
     if (pendingJournalDraft) {
       resetForm();
@@ -159,6 +243,13 @@ export function ManualJournalsView() {
       consumeJournalDraft();
     }
   }, [pendingJournalDraft, consumeJournalDraft]);
+
+  useEffect(() => {
+    if (pendingJournalEdit && pendingJournalEdit.length > 0) {
+      populateEditFromLines(pendingJournalEdit);
+      consumeJournalEdit();
+    }
+  }, [pendingJournalEdit, consumeJournalEdit]);
 
   const addLineRow = () => {
     setLines((prev) => [
@@ -224,15 +315,34 @@ export function ManualJournalsView() {
       return;
     }
 
-    const ok = await addJournal({
-      journalDate,
-      reversingDate: reversingDate ? (autoPublishReverse ? `${reversingDate} (Auto)` : reversingDate) : '',
-      referenceNumber: referenceNumber.trim(),
-      notes: notes.trim(),
-      reportingMethod,
-      status,
-      lines: cleanLines,
-    });
+    const formattedReversing = reversingDate
+      ? autoPublishReverse
+        ? `${reversingDate} (Auto)`
+        : reversingDate
+      : '';
+
+    const ok = editingJournal
+      ? await updateJournal({
+          journalId: editingJournal.journalId,
+          journalNumber: editingJournal.journalNumber,
+          oldRowIndices: editingJournal.oldRowIndices,
+          journalDate,
+          reversingDate: formattedReversing,
+          referenceNumber: referenceNumber.trim(),
+          notes: notes.trim(),
+          reportingMethod,
+          status,
+          lines: cleanLines,
+        })
+      : await addJournal({
+          journalDate,
+          reversingDate: formattedReversing,
+          referenceNumber: referenceNumber.trim(),
+          notes: notes.trim(),
+          reportingMethod,
+          status,
+          lines: cleanLines,
+        });
     if (ok) {
       setMode('list');
       resetForm();
@@ -244,14 +354,21 @@ export function ManualJournalsView() {
       <div className="space-y-5 max-w-[1200px] mx-auto">
         <div className="flex items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-semibold text-slate-900 tracking-tight">Jurnal Baru</h1>
+            <h1 className="text-xl font-semibold text-slate-900 tracking-tight">
+              {editingJournal ? `Edit Jurnal #${editingJournal.journalNumber}` : 'Jurnal Baru'}
+            </h1>
             <p className="text-sm text-slate-500 mt-0.5">
-              Buat entri jurnal penyesuaian manual dengan keseimbangan Debit & Kredit.
+              {editingJournal
+                ? 'Perbarui tanggal, deskripsi, atau rincian akun Debit & Kredit pada jurnal ini.'
+                : 'Buat entri jurnal penyesuaian manual dengan keseimbangan Debit & Kredit.'}
             </p>
           </div>
           <button
             type="button"
-            onClick={() => setMode('list')}
+            onClick={() => {
+              setMode('list');
+              resetForm();
+            }}
             className="rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             Kembali ke Daftar
@@ -290,7 +407,7 @@ export function ManualJournalsView() {
                 id="jrn-num"
                 type="text"
                 readOnly
-                value={nextJournalNumber}
+                value={editingJournal ? editingJournal.journalNumber : nextJournalNumber}
                 className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-200 bg-slate-50 px-3 font-mono text-sm text-slate-700"
               />
             </div>
@@ -523,7 +640,10 @@ export function ManualJournalsView() {
           <div className="flex flex-wrap items-center justify-end gap-2.5 border-t border-slate-200 pt-4">
             <button
               type="button"
-              onClick={() => setMode('list')}
+              onClick={() => {
+                setMode('list');
+                resetForm();
+              }}
               className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
             >
               Batalkan
@@ -542,7 +662,11 @@ export function ManualJournalsView() {
               onClick={() => void handleSave('Published')}
               className="rounded-md bg-[#2F80ED] px-4 py-2 text-sm font-medium text-white hover:bg-[#1D6FD8] disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              {isSubmitting ? 'Menyimpan...' : 'Simpan dan Terbitkan'}
+              {isSubmitting
+                ? 'Menyimpan...'
+                : editingJournal
+                ? 'Simpan Perubahan'
+                : 'Simpan dan Terbitkan'}
             </button>
           </div>
         </div>
@@ -624,122 +748,300 @@ export function ManualJournalsView() {
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                  <th className="py-2.5 px-4 w-8"></th>
+                  <th className="py-2.5 pl-4 pr-2 w-10">Urutan</th>
+                  <th className="py-2.5 px-2 w-8"></th>
                   <th className="py-2.5 px-3">Tanggal</th>
                   <th className="py-2.5 px-3">Jurnal#</th>
                   <th className="py-2.5 px-3">No. Referensi</th>
                   <th className="py-2.5 px-4">Catatan & Metode</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-4 text-right">Jumlah (IDR)</th>
-                  <th className="py-2.5 px-4 w-12"></th>
+                  <th className="py-2.5 px-4 w-24 text-right">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {filteredJournals.map((j) => {
-                  const isOpen = expandedId === j.journalId;
+                {journalDateSections.map((sec) => {
+                  const isDividerTarget =
+                    dropIndicator?.type === 'divider' && dropIndicator.keyOrDate === sec.date;
                   return (
-                    <React.Fragment key={j.journalId}>
-                      <tr className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-3 px-4">
-                          <button
-                            type="button"
-                            aria-label={`Tampilkan rincian Jurnal #${j.journalNumber}`}
-                            aria-expanded={isOpen}
-                            onClick={() => setExpandedId(isOpen ? null : j.journalId)}
-                            className="rounded p-1 text-slate-500 hover:bg-slate-100"
-                          >
-                            {isOpen ? (
-                              <ChevronDown className="h-4 w-4" />
-                            ) : (
-                              <ChevronRight className="h-4 w-4" />
-                            )}
-                          </button>
-                        </td>
-                        <td className="py-3 px-3 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
-                          {formatDateID(j.journalDate)}
-                        </td>
-                        <td className="py-3 px-3 font-mono text-xs font-semibold text-[#2F80ED] whitespace-nowrap">
-                          #{j.journalNumber}
-                        </td>
-                        <td className="py-3 px-3 font-mono text-xs text-slate-500 whitespace-nowrap">
-                          {j.referenceNumber || '-'}
-                        </td>
-                        <td className="py-3 px-4">
-                          <p className="font-medium text-slate-900">{j.notes}</p>
-                          <p className="text-xs text-slate-500">
-                            {j.reportingMethod} · {j.lines.length} baris akun
-                          </p>
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap">
-                          <span
-                            className={`text-xs font-semibold ${
-                              j.status === 'Published' ? 'text-emerald-600' : 'text-amber-600'
-                            }`}
-                          >
-                            {j.status === 'Published' ? 'Diterbitkan' : 'Draf'}
-                          </span>
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
-                          {formatIDR(j.totalDebit)}
-                        </td>
-                        <td className="py-3 px-4 text-right">
-                          <button
-                            type="button"
-                            aria-label={`Hapus Jurnal #${j.journalNumber}`}
-                            onClick={() =>
-                              requestConfirm({
-                                title: `Hapus Jurnal #${j.journalNumber}?`,
-                                description: `Seluruh baris dalam Jurnal #${j.journalNumber} ("${j.notes}") akan dihapus permanen.`,
-                                confirmLabel: 'Hapus Jurnal',
-                                destructive: true,
-                                onConfirm: async () => {
-                                  await deleteTransactionRow(
-                                    'journals',
-                                    j.lines[0]?.rowIndex ?? j.journalNumber
-                                  );
-                                },
-                              })
-                            }
-                            className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                    <React.Fragment key={`jrn-sec-${sec.date}`}>
+                      {/* Garis Pemisah Tanggal */}
+                      <tr
+                        data-date-divider={sec.date}
+                        onDragOver={(e) => {
+                          if (!draggingKey) return;
+                          e.preventDefault();
+                          setDropIndicator({ type: 'divider', keyOrDate: sec.date });
+                        }}
+                        onDragLeave={() => {
+                          if (isDividerTarget) setDropIndicator(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const sourceKey = draggingKey || e.dataTransfer.getData('text/plain');
+                          setDraggingKey(null);
+                          setDropIndicator(null);
+                          if (sourceKey) {
+                            void reorderTransaction(
+                              journalOrderRefs,
+                              sourceKey,
+                              { type: 'divider', date: sec.date },
+                              'desc'
+                            );
+                          }
+                        }}
+                        className={`border-y transition-colors ${
+                          isDividerTarget
+                            ? 'bg-blue-50/90 border-[#2F80ED]'
+                            : 'bg-slate-50/90 border-slate-200/80'
+                        }`}
+                      >
+                        <td colSpan={9} className="py-2 px-4">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                              <Calendar className="h-3.5 w-3.5 text-[#2F80ED] shrink-0" />
+                              <span>{formatDateDividerLabel(sec.date)}</span>
+                            </span>
+                            <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                              {isDividerTarget
+                                ? `Lepas di sini untuk ubah tanggal ke ${formatDateID(sec.date)}`
+                                : `${sec.items.length} jurnal`}
+                            </span>
+                          </div>
                         </td>
                       </tr>
-                      {isOpen && (
-                        <tr className="bg-slate-50/70">
-                          <td colSpan={8} className="px-6 py-3">
-                            <table className="w-full text-xs border-collapse">
-                              <thead>
-                                <tr className="border-b border-slate-200 text-slate-500">
-                                  <th className="py-1.5 text-left font-medium">Akun</th>
-                                  <th className="py-1.5 text-left font-medium">Deskripsi</th>
-                                  <th className="py-1.5 text-right font-medium">Debit</th>
-                                  <th className="py-1.5 text-right font-medium">Kredit</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-200/60">
-                                {j.lines.map((line, i) => (
-                                  <tr key={`${j.journalId}-line-${i}`}>
-                                    <td className="py-1.5 font-medium text-slate-800">
-                                      {line.accountName}
-                                    </td>
-                                    <td className="py-1.5 text-slate-600">
-                                      {line.lineDescription || '-'}
-                                    </td>
-                                    <td className="py-1.5 text-right font-mono tabular-nums text-slate-900">
-                                      {line.debit > 0 ? formatIDR(line.debit) : '-'}
-                                    </td>
-                                    <td className="py-1.5 text-right font-mono tabular-nums text-slate-900">
-                                      {line.credit > 0 ? formatIDR(line.credit) : '-'}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </td>
-                        </tr>
-                      )}
+
+                      {sec.items.map((j) => {
+                        const rowKey = `jrn-${j.journalId}`;
+                        const globalIdx = filteredJournals.findIndex(
+                          (item) => item.journalId === j.journalId
+                        );
+                        const isFirst = globalIdx === 0;
+                        const isLast = globalIdx === filteredJournals.length - 1;
+                        const isOpen = expandedId === j.journalId;
+                        const isDragging = draggingKey === rowKey;
+                        const isRowBefore =
+                          dropIndicator?.type === 'row' &&
+                          dropIndicator.keyOrDate === rowKey &&
+                          dropIndicator.position === 'before';
+                        const isRowAfter =
+                          dropIndicator?.type === 'row' &&
+                          dropIndicator.keyOrDate === rowKey &&
+                          dropIndicator.position === 'after';
+
+                        return (
+                          <React.Fragment key={j.journalId}>
+                            <tr
+                              data-tx-key={rowKey}
+                              draggable
+                              onDragStart={(e) => {
+                                setDraggingKey(rowKey);
+                                e.dataTransfer.effectAllowed = 'move';
+                                e.dataTransfer.setData('text/plain', rowKey);
+                              }}
+                              onDragEnd={() => {
+                                setDraggingKey(null);
+                                setDropIndicator(null);
+                              }}
+                              onDragOver={(e) => {
+                                if (!draggingKey || draggingKey === rowKey) return;
+                                e.preventDefault();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const pos =
+                                  e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                                setDropIndicator({
+                                  type: 'row',
+                                  keyOrDate: rowKey,
+                                  position: pos,
+                                });
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                const sourceKey =
+                                  draggingKey || e.dataTransfer.getData('text/plain');
+                                const pos =
+                                  dropIndicator?.type === 'row' &&
+                                  dropIndicator.keyOrDate === rowKey
+                                    ? dropIndicator.position ?? 'after'
+                                    : 'after';
+                                setDraggingKey(null);
+                                setDropIndicator(null);
+                                if (sourceKey && sourceKey !== rowKey) {
+                                  void reorderTransaction(
+                                    journalOrderRefs,
+                                    sourceKey,
+                                    { type: 'row', targetKey: rowKey, position: pos },
+                                    'desc'
+                                  );
+                                }
+                              }}
+                              className={`transition-colors ${
+                                isDragging ? 'opacity-45 bg-blue-50/40' : 'hover:bg-slate-50/70'
+                              } ${isRowBefore ? 'border-t-2 border-t-[#2F80ED]' : ''} ${
+                                isRowAfter ? 'border-b-2 border-b-[#2F80ED]' : ''
+                              }`}
+                            >
+                              <td className="py-3 pl-3 pr-2 whitespace-nowrap">
+                                <div className="inline-flex items-center gap-0.5 text-slate-400">
+                                  <span
+                                    title="Seret untuk menggeser posisi"
+                                    className="cursor-grab active:cursor-grabbing rounded p-1 hover:bg-slate-100 hover:text-slate-700"
+                                  >
+                                    <GripVertical className="h-3.5 w-3.5" />
+                                  </span>
+                                  <div className="flex flex-col">
+                                    <button
+                                      type="button"
+                                      disabled={isFirst}
+                                      aria-label={`Geser Jurnal #${j.journalNumber} ke atas`}
+                                      title="Geser ke atas"
+                                      onClick={() =>
+                                        void reorderTransaction(
+                                          journalOrderRefs,
+                                          rowKey,
+                                          { type: 'step', direction: 'up' },
+                                          'desc'
+                                        )
+                                      }
+                                      className="rounded p-0.5 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25 disabled:pointer-events-none"
+                                    >
+                                      <ChevronUp className="h-3 w-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isLast}
+                                      aria-label={`Geser Jurnal #${j.journalNumber} ke bawah`}
+                                      title="Geser ke bawah (lewati garis tanggal untuk ubah tanggal)"
+                                      onClick={() =>
+                                        void reorderTransaction(
+                                          journalOrderRefs,
+                                          rowKey,
+                                          { type: 'step', direction: 'down' },
+                                          'desc'
+                                        )
+                                      }
+                                      className="rounded p-0.5 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25 disabled:pointer-events-none"
+                                    >
+                                      <ChevronDown className="h-3 w-3" />
+                                    </button>
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="py-3 px-2">
+                                <button
+                                  type="button"
+                                  aria-label={`Tampilkan rincian Jurnal #${j.journalNumber}`}
+                                  aria-expanded={isOpen}
+                                  onClick={() => setExpandedId(isOpen ? null : j.journalId)}
+                                  className="rounded p-1 text-slate-500 hover:bg-slate-100"
+                                >
+                                  {isOpen ? (
+                                    <ChevronDown className="h-4 w-4" />
+                                  ) : (
+                                    <ChevronRight className="h-4 w-4" />
+                                  )}
+                                </button>
+                              </td>
+                              <td className="py-3 px-3 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
+                                {formatDateID(j.journalDate)}
+                              </td>
+                              <td className="py-3 px-3 font-mono text-xs font-semibold text-[#2F80ED] whitespace-nowrap">
+                                #{j.journalNumber}
+                              </td>
+                              <td className="py-3 px-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                                {j.referenceNumber || '-'}
+                              </td>
+                              <td className="py-3 px-4">
+                                <p className="font-medium text-slate-900">{j.notes}</p>
+                                <p className="text-xs text-slate-500">
+                                  {j.reportingMethod} · {j.lines.length} baris akun
+                                </p>
+                              </td>
+                              <td className="py-3 px-3 whitespace-nowrap">
+                                <span
+                                  className={`text-xs font-semibold ${
+                                    j.status === 'Published' ? 'text-emerald-600' : 'text-amber-600'
+                                  }`}
+                                >
+                                  {j.status === 'Published' ? 'Diterbitkan' : 'Draf'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                                {formatIDR(j.totalDebit)}
+                              </td>
+                              <td className="py-3 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center justify-end gap-1">
+                                  <button
+                                    type="button"
+                                    aria-label={`Edit Jurnal #${j.journalNumber}`}
+                                    title="Edit jurnal"
+                                    onClick={() => populateEditFromLines(j.lines)}
+                                    className="rounded p-1.5 text-slate-400 hover:bg-blue-50 hover:text-[#2F80ED]"
+                                  >
+                                    <Pencil className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`Hapus Jurnal #${j.journalNumber}`}
+                                    title="Hapus jurnal"
+                                    onClick={() =>
+                                      requestConfirm({
+                                        title: `Hapus Jurnal #${j.journalNumber}?`,
+                                        description: `Seluruh baris dalam Jurnal #${j.journalNumber} ("${j.notes}") akan dihapus permanen.`,
+                                        confirmLabel: 'Hapus Jurnal',
+                                        destructive: true,
+                                        onConfirm: async () => {
+                                          await deleteTransactionRow(
+                                            'journals',
+                                            j.lines[0]?.rowIndex ?? j.journalNumber
+                                          );
+                                        },
+                                      })
+                                    }
+                                    className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600"
+                                  >
+                                    <Trash2 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                            {isOpen && (
+                              <tr className="bg-slate-50/70">
+                                <td colSpan={9} className="px-6 py-3">
+                                  <table className="w-full text-xs border-collapse">
+                                    <thead>
+                                      <tr className="border-b border-slate-200 text-slate-500">
+                                        <th className="py-1.5 text-left font-medium">Akun</th>
+                                        <th className="py-1.5 text-left font-medium">Deskripsi</th>
+                                        <th className="py-1.5 text-right font-medium">Debit</th>
+                                        <th className="py-1.5 text-right font-medium">Kredit</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-200/60">
+                                      {j.lines.map((line, i) => (
+                                        <tr key={`${j.journalId}-line-${i}`}>
+                                          <td className="py-1.5 font-medium text-slate-800">
+                                            {line.accountName}
+                                          </td>
+                                          <td className="py-1.5 text-slate-600">
+                                            {line.lineDescription || '-'}
+                                          </td>
+                                          <td className="py-1.5 text-right font-mono tabular-nums text-slate-900">
+                                            {line.debit > 0 ? formatIDR(line.debit) : '-'}
+                                          </td>
+                                          <td className="py-1.5 text-right font-mono tabular-nums text-slate-900">
+                                            {line.credit > 0 ? formatIDR(line.credit) : '-'}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })}
                     </React.Fragment>
                   );
                 })}

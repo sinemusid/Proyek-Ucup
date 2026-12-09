@@ -11,6 +11,10 @@ import type {
   SaveBankDetailPayload,
   SheetKey,
   SheetsApiConfig,
+  UpdateDepositPayload,
+  UpdateExpensePayload,
+  UpdateJournalPayload,
+  UpdateTransferPayload,
 } from '../types/finance';
 
 const CONFIG_STORAGE_KEY = 'ucup_finance_sheets_config';
@@ -31,9 +35,13 @@ interface StoredSheetsConfig extends Partial<SheetsApiConfig> {
 
 export type SheetsAction =
   | 'addExpense'
+  | 'updateExpense'
   | 'addDeposit'
+  | 'updateDeposit'
   | 'addTransfer'
+  | 'updateTransfer'
   | 'addJournal'
+  | 'updateJournal'
   | 'addAccount'
   | 'updateAccountStatus'
   | 'saveBankDetail'
@@ -354,6 +362,35 @@ export function applyLocalMutation(
       break;
     }
 
+    case 'updateExpense': {
+      const p = payload as UpdateExpensePayload;
+      const idx = next.expenses.findIndex((e) => e.rowIndex === p.rowIndex);
+      if (idx >= 0) {
+        const targetEntry = next.expenses[idx].entryNumber;
+        next.expenses[idx] = {
+          ...next.expenses[idx],
+          expenseDate: p.expenseDate,
+          paidThrough: p.paidThrough,
+          vendor: p.vendor,
+          reference: p.reference,
+          expenseAccount: p.expenseAccount,
+          expenseDescription: p.expenseDescription,
+          expenseAmount: Number(p.expenseAmount) || 0,
+          total: Number(p.expenseAmount) || 0,
+        };
+        // Recalculate split total if multiple rows share entryNumber
+        if (targetEntry) {
+          const siblingSum = next.expenses
+            .filter((e) => e.entryNumber === targetEntry)
+            .reduce((s, e) => s + (Number(e.expenseAmount) || 0), 0);
+          next.expenses = next.expenses.map((e) =>
+            e.entryNumber === targetEntry ? { ...e, total: siblingSum } : e
+          );
+        }
+      }
+      break;
+    }
+
     case 'addDeposit': {
       const p = payload as AddDepositPayload;
       const nextRow = next.deposits.reduce((max, d) => Math.max(max, d.rowIndex), 1) + 1;
@@ -368,6 +405,24 @@ export function applyLocalMutation(
         paymentMode: p.paymentMode,
         total: Number(p.total) || 0,
       });
+      break;
+    }
+
+    case 'updateDeposit': {
+      const p = payload as UpdateDepositPayload;
+      const idx = next.deposits.findIndex((d) => d.rowIndex === p.rowIndex);
+      if (idx >= 0) {
+        next.deposits[idx] = {
+          ...next.deposits[idx],
+          transactionDate: p.transactionDate,
+          fromAccount: p.fromAccount,
+          toAccount: p.toAccount,
+          paymentMode: p.paymentMode,
+          reference: p.reference,
+          description: p.description,
+          total: Number(p.total) || 0,
+        };
+      }
       break;
     }
 
@@ -387,6 +442,23 @@ export function applyLocalMutation(
       break;
     }
 
+    case 'updateTransfer': {
+      const p = payload as UpdateTransferPayload;
+      const idx = next.transfers.findIndex((t) => t.rowIndex === p.rowIndex);
+      if (idx >= 0) {
+        next.transfers[idx] = {
+          ...next.transfers[idx],
+          transactionDate: p.transactionDate,
+          fromAccount: p.fromAccount,
+          toAccount: p.toAccount,
+          reference: p.reference,
+          description: p.description,
+          total: Number(p.total) || 0,
+        };
+      }
+      break;
+    }
+
     case 'addJournal': {
       const p = payload as AddJournalPayload;
       const nextNum =
@@ -400,6 +472,33 @@ export function applyLocalMutation(
           rowIndex: nextRowBase + idx,
           journalId: jId,
           journalNumber: nextNum,
+          journalDate: p.journalDate,
+          reversingDate: p.reversingDate,
+          referenceNumber: p.referenceNumber,
+          notes: p.notes,
+          reportingMethod: p.reportingMethod,
+          currency: 'IDR',
+          status: p.status,
+          accountName: line.accountName,
+          lineDescription: line.lineDescription,
+          debit: Number(line.debit) || 0,
+          credit: Number(line.credit) || 0,
+        });
+      });
+      break;
+    }
+
+    case 'updateJournal': {
+      const p = payload as UpdateJournalPayload;
+      next.journals = next.journals.filter((j) => j.journalId !== p.journalId);
+      const nextRowBase =
+        next.journals.reduce((max, j) => Math.max(max, j.rowIndex ?? 1), 1) + 1;
+
+      p.lines.forEach((line, idx) => {
+        next.journals.push({
+          rowIndex: p.oldRowIndices[idx] ?? nextRowBase + idx,
+          journalId: p.journalId,
+          journalNumber: p.journalNumber,
           journalDate: p.journalDate,
           reversingDate: p.reversingDate,
           referenceNumber: p.referenceNumber,

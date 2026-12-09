@@ -9,9 +9,11 @@ import type {
   ReportFilter,
 } from '../types/finance';
 import { formatMonthShortID, parseISODate, toISODate } from './formatters';
+import { compareSameDayChronological, type TransactionOrderMap } from './transactionOrder';
 
 export interface LedgerEntry {
   id: string;
+  orderKey: string;
   sheetKey: 'deposits' | 'expenses' | 'transfers' | 'journals' | 'opening';
   rowIndex?: number;
   date: string; // YYYY-MM-DD
@@ -130,6 +132,7 @@ export interface ArApAccountSummary {
 
 export interface DashboardRecentTransaction {
   id: string;
+  orderKey: string;
   sheetKey: 'deposits' | 'expenses' | 'transfers';
   rowIndex: number;
   date: string;
@@ -389,7 +392,8 @@ export function calculateBankAccountBalance(
  */
 export function getBankAccountLedger(
   dataset: FinanceDataset,
-  accountName: string
+  accountName: string,
+  orderMap: TransactionOrderMap = {}
 ): LedgerEntry[] {
   const detail = dataset.bankDetails.find((b) => b.accountName === accountName);
   const raw: Array<Omit<LedgerEntry, 'runningBalance'> & { sortOrder: number }> = [];
@@ -397,6 +401,7 @@ export function getBankAccountLedger(
   if (detail && (detail.openingBalance !== 0 || detail.openingBalanceDate)) {
     raw.push({
       id: `opening-${detail.accountId || accountName}`,
+      orderKey: `opening-${detail.accountId || accountName}`,
       sheetKey: 'opening',
       date: detail.openingBalanceDate || '2026-01-01',
       reference: '-',
@@ -414,6 +419,7 @@ export function getBankAccountLedger(
     if (dep.toAccount === accountName) {
       raw.push({
         id: `dep-${dep.rowIndex}`,
+        orderKey: `dep-${dep.rowIndex}`,
         sheetKey: 'deposits',
         rowIndex: dep.rowIndex,
         date: dep.transactionDate,
@@ -433,6 +439,7 @@ export function getBankAccountLedger(
     if (exp.paidThrough === accountName) {
       raw.push({
         id: `exp-${exp.rowIndex}`,
+        orderKey: `exp-${exp.rowIndex}`,
         sheetKey: 'expenses',
         rowIndex: exp.rowIndex,
         date: exp.expenseDate,
@@ -452,6 +459,7 @@ export function getBankAccountLedger(
     if (tr.toAccount === accountName) {
       raw.push({
         id: `tr-in-${tr.rowIndex}`,
+        orderKey: `tr-${tr.rowIndex}`,
         sheetKey: 'transfers',
         rowIndex: tr.rowIndex,
         date: tr.transactionDate,
@@ -468,6 +476,7 @@ export function getBankAccountLedger(
     if (tr.fromAccount === accountName) {
       raw.push({
         id: `tr-out-${tr.rowIndex}`,
+        orderKey: `tr-${tr.rowIndex}`,
         sheetKey: 'transfers',
         rowIndex: tr.rowIndex,
         date: tr.transactionDate,
@@ -487,6 +496,7 @@ export function getBankAccountLedger(
     if (jl.status === 'Published' && jl.accountName === accountName) {
       raw.push({
         id: `jrn-${jl.journalId}-${jl.rowIndex ?? jl.journalNumber}-${jl.debit}-${jl.credit}`,
+        orderKey: `jrn-${jl.journalId}`,
         sheetKey: 'journals',
         rowIndex: jl.rowIndex,
         date: jl.journalDate,
@@ -506,8 +516,18 @@ export function getBankAccountLedger(
   raw.sort((a, b) => {
     const cmpDate = a.date.localeCompare(b.date);
     if (cmpDate !== 0) return cmpDate;
-    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
-    return (a.rowIndex ?? 0) - (b.rowIndex ?? 0);
+    if (a.sheetKey === 'opening' && b.sheetKey !== 'opening') return -1;
+    if (b.sheetKey === 'opening' && a.sheetKey !== 'opening') return 1;
+    return compareSameDayChronological(
+      a.date.slice(0, 10),
+      a.orderKey,
+      b.orderKey,
+      a.sortOrder,
+      b.sortOrder,
+      a.rowIndex ?? 0,
+      b.rowIndex ?? 0,
+      orderMap
+    );
   });
 
   let running = 0;
@@ -1861,7 +1881,8 @@ function buildDashboardCashFlowSeries(
 export function getDashboardMetrics(
   dataset: FinanceDataset,
   refDate: Date = new Date(),
-  periodInput: DashboardDateRangeInput = { preset: '1m' }
+  periodInput: DashboardDateRangeInput = { preset: '1m' },
+  orderMap: TransactionOrderMap = {}
 ) {
   const period = resolveDashboardDateRange(
     periodInput.preset,
@@ -1942,6 +1963,7 @@ export function getDashboardMetrics(
       .filter((d) => inDateRange(d.transactionDate, period.startDate, period.endDate))
       .map((d) => ({
         id: `dep-${d.rowIndex}`,
+        orderKey: `dep-${d.rowIndex}`,
         sheetKey: 'deposits' as const,
         rowIndex: d.rowIndex,
         date: d.transactionDate,
@@ -1955,6 +1977,7 @@ export function getDashboardMetrics(
       .filter((e) => inDateRange(e.expenseDate, period.startDate, period.endDate))
       .map((e) => ({
         id: `exp-${e.rowIndex}`,
+        orderKey: `exp-${e.rowIndex}`,
         sheetKey: 'expenses' as const,
         rowIndex: e.rowIndex,
         date: e.expenseDate,
@@ -1968,6 +1991,7 @@ export function getDashboardMetrics(
       .filter((t) => inDateRange(t.transactionDate, period.startDate, period.endDate))
       .map((t) => ({
         id: `tr-${t.rowIndex}`,
+        orderKey: `tr-${t.rowIndex}`,
         sheetKey: 'transfers' as const,
         rowIndex: t.rowIndex,
         date: t.transactionDate,
@@ -1982,7 +2006,16 @@ export function getDashboardMetrics(
   combined.sort((a, b) => {
     const cmp = b.date.localeCompare(a.date);
     if (cmp !== 0) return cmp;
-    return b.rowIndex - a.rowIndex;
+    return compareSameDayChronological(
+      b.date.slice(0, 10),
+      b.orderKey,
+      a.orderKey,
+      0,
+      0,
+      b.rowIndex,
+      a.rowIndex,
+      orderMap
+    );
   });
 
   // AR/AP summary as of period endDate
@@ -2002,7 +2035,7 @@ export function getDashboardMetrics(
     netCashFlowChangePct: calcPct(currNetCashFlow, prevNetCashFlow),
     cashFlowSeries,
     expenseComposition,
-    recentTransactions: combined.slice(0, 8),
+    recentTransactions: combined.slice(0, 12),
     totalTransactionsInRange: combined.length,
     arAp,
   };

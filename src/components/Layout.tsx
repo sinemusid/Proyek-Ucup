@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Target,
   X,
   AlertCircle,
   Info,
@@ -195,7 +196,22 @@ export function Layout({ children }: LayoutProps) {
             {!compact && <span>Perbankan</span>}
           </button>
 
-          {/* 3. Akuntan (Accordion) */}
+          {/* 3. Budgeting */}
+          <button
+            type="button"
+            onClick={() => handleNav('budgeting')}
+            title="Budgeting"
+            className={`w-full flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors whitespace-nowrap ${
+              activePage === 'budgeting'
+                ? 'bg-[#2F80ED] text-white'
+                : 'text-slate-700 hover:bg-slate-200/70 hover:text-slate-900'
+            } ${compact ? 'justify-center px-2' : ''}`}
+          >
+            <Target className="h-4 w-4 shrink-0" />
+            {!compact && <span>Budgeting</span>}
+          </button>
+
+          {/* 4. Akuntan (Accordion) */}
           <div>
             <button
               type="button"

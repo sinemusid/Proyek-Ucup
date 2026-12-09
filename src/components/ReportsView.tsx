@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Calendar,
   ChevronDown,
   Download,
   FileSpreadsheet,
@@ -27,6 +28,7 @@ import {
   type ReportLineItem,
 } from '../utils/accounting';
 import { downloadCSV, formatDateID, formatDateLongID, formatIDR } from '../utils/formatters';
+import { formatDateDividerLabel, groupByDateSections } from '../utils/transactionOrder';
 
 const FAVORITES_KEY = 'ucup_finance_favorite_reports';
 
@@ -1422,31 +1424,48 @@ export function ReportsView() {
                       </td>
                     </tr>
                   ) : (
-                    gl.entries.map((entry) => (
-                      <tr key={entry.id} className="hover:bg-slate-50/70">
-                        <td className="py-2.5 px-3 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
-                          {formatDateID(entry.date)}
-                        </td>
-                        <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap">
-                          {entry.source}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono text-xs text-slate-500 whitespace-nowrap">
-                          {entry.reference}
-                        </td>
-                        <td className="py-2.5 px-3">
-                          <p className="font-medium text-slate-900">{entry.description}</p>
-                          <p className="text-xs text-slate-500">Akun lawan: {entry.counterpart}</p>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums text-emerald-700 whitespace-nowrap">
-                          {entry.debit > 0 ? formatIDR(entry.debit) : '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums text-red-600 whitespace-nowrap">
-                          {entry.credit > 0 ? formatIDR(entry.credit) : '-'}
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
-                          {formatIDR(entry.runningBalance)}
-                        </td>
-                      </tr>
+                    groupByDateSections(gl.entries, (e) => e.date).map((sec) => (
+                      <React.Fragment key={`gl-sec-${sec.date}`}>
+                        <tr data-date-divider={sec.date} className="border-y border-slate-200/80 bg-slate-50/90">
+                          <td colSpan={7} className="py-2 px-3">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                                <Calendar className="h-3.5 w-3.5 text-[#2F80ED] shrink-0" />
+                                <span>{formatDateDividerLabel(sec.date)}</span>
+                              </span>
+                              <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                                {sec.items.length} mutasi
+                              </span>
+                            </div>
+                          </td>
+                        </tr>
+                        {sec.items.map((entry) => (
+                          <tr key={entry.id} className="hover:bg-slate-50/70">
+                            <td className="py-2.5 px-3 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
+                              {formatDateID(entry.date)}
+                            </td>
+                            <td className="py-2.5 px-3 text-xs text-slate-600 whitespace-nowrap">
+                              {entry.source}
+                            </td>
+                            <td className="py-2.5 px-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                              {entry.reference}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <p className="font-medium text-slate-900">{entry.description}</p>
+                              <p className="text-xs text-slate-500">Akun lawan: {entry.counterpart}</p>
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums text-emerald-700 whitespace-nowrap">
+                              {entry.debit > 0 ? formatIDR(entry.debit) : '-'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums text-red-600 whitespace-nowrap">
+                              {entry.credit > 0 ? formatIDR(entry.credit) : '-'}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                              {formatIDR(entry.runningBalance)}
+                            </td>
+                          </tr>
+                        ))}
+                      </React.Fragment>
                     ))
                   )}
                 </tbody>

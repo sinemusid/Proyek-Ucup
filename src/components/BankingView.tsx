@@ -14,11 +14,15 @@ import {
   ArrowDownUp,
   ArrowLeft,
   Building2,
+  Calendar,
   ChevronDown,
+  ChevronUp,
   CreditCard,
   Eye,
   EyeOff,
+  GripVertical,
   MoreHorizontal,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -33,8 +37,14 @@ import {
   getBankAccountLedger,
   getBankingTrendSeries,
   getDateRangeFromPreset,
+  type LedgerEntry,
 } from '../utils/accounting';
 import { formatCompactIDR, formatDateID, formatIDR, toISODate } from '../utils/formatters';
+import {
+  formatDateDividerLabel,
+  groupByDateSections,
+  type OrderableRowRef,
+} from '../utils/transactionOrder';
 
 /* ============================================================================
  * A. BANKING OVERVIEW (Gambaran Umum Perbankan)
@@ -467,11 +477,14 @@ export function BankDetailView() {
   const {
     dataset,
     selectedBankName,
+    txOrderMap,
     openBankDetail,
+    openEditJournal,
     navigate,
     setActiveModal,
     saveBankDetail,
     deleteTransactionRow,
+    reorderTransaction,
     requestConfirm,
   } = useFinance();
 
@@ -487,6 +500,12 @@ export function BankDetailView() {
   const [sortDir, setSortDir] = useState<'desc' | 'asc'>('desc');
   const [pageSize, setPageSize] = useState<25 | 50>(25);
   const [currentPage, setCurrentPage] = useState(1);
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    type: 'row' | 'divider';
+    keyOrDate: string;
+    position?: 'before' | 'after';
+  } | null>(null);
 
   const txMenuRef = useRef<HTMLDivElement>(null);
   const gearMenuRef = useRef<HTMLDivElement>(null);
@@ -503,8 +522,8 @@ export function BankDetailView() {
   const accountName = currentBank?.accountName ?? '';
 
   const ledgerChronological = useMemo(
-    () => (accountName ? getBankAccountLedger(dataset, accountName) : []),
-    [dataset, accountName]
+    () => (accountName ? getBankAccountLedger(dataset, accountName, txOrderMap) : []),
+    [dataset, accountName, txOrderMap]
   );
 
   const bookBalance = useMemo(
@@ -547,6 +566,43 @@ export function BankDetailView() {
   const totalPages = Math.max(1, Math.ceil(filteredLedger.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
   const pagedLedger = filteredLedger.slice((safePage - 1) * pageSize, safePage * pageSize);
+
+  const ledgerDateSections = useMemo(
+    () => groupByDateSections(pagedLedger, (row) => row.date),
+    [pagedLedger]
+  );
+
+  const ledgerOrderRefs = useMemo<OrderableRowRef[]>(
+    () =>
+      filteredLedger.map((r) => ({
+        key: r.orderKey,
+        date: r.date,
+        locked: r.sheetKey === 'opening',
+      })),
+    [filteredLedger]
+  );
+
+  const movableOrderRefs = useMemo(
+    () => ledgerOrderRefs.filter((r) => !r.locked),
+    [ledgerOrderRefs]
+  );
+
+  const handleEditLedgerRow = (row: LedgerEntry) => {
+    if (row.sheetKey === 'expenses' && typeof row.rowIndex === 'number') {
+      const found = dataset.expenses.find((e) => e.rowIndex === row.rowIndex);
+      if (found) setActiveModal({ type: 'expense', editing: found });
+    } else if (row.sheetKey === 'deposits' && typeof row.rowIndex === 'number') {
+      const found = dataset.deposits.find((d) => d.rowIndex === row.rowIndex);
+      if (found) setActiveModal({ type: 'deposit', editing: found });
+    } else if (row.sheetKey === 'transfers' && typeof row.rowIndex === 'number') {
+      const found = dataset.transfers.find((t) => t.rowIndex === row.rowIndex);
+      if (found) setActiveModal({ type: 'transfer', editing: found });
+    } else if (row.sheetKey === 'journals') {
+      const journalId = row.orderKey.slice(4);
+      const lines = dataset.journals.filter((j) => j.journalId === journalId);
+      if (lines.length > 0) openEditJournal(lines);
+    }
+  };
 
   // Mini monthly inflow vs outflow chart for "Ringkasan Akun" tab
   const monthlySummaryChart = useMemo(() => {
@@ -915,7 +971,8 @@ export function BankDetailView() {
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                    <th className="py-2.5 px-4 whitespace-nowrap">
+                    <th className="py-2.5 pl-4 pr-2 w-10 whitespace-nowrap">Urutan</th>
+                    <th className="py-2.5 px-3 whitespace-nowrap">
                       <button
                         type="button"
                         onClick={() => setSortDir((d) => (d === 'desc' ? 'asc' : 'desc'))}
@@ -931,76 +988,266 @@ export function BankDetailView() {
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Setoran</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Penarikan</th>
                     <th className="py-2.5 px-4 text-right whitespace-nowrap">Saldo Berjalan</th>
-                    <th className="py-2.5 px-3 w-12"></th>
+                    <th className="py-2.5 px-3 w-20 text-right">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {pagedLedger.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-10 text-center text-xs text-slate-400">
+                      <td colSpan={9} className="py-10 text-center text-xs text-slate-400">
                         Tidak ada mutasi transaksi yang sesuai filter.
                       </td>
                     </tr>
                   ) : (
-                    pagedLedger.map((row) => {
-                      const canDelete =
-                        row.sheetKey !== 'opening' &&
-                        row.sheetKey !== 'journals' &&
-                        typeof row.rowIndex === 'number';
+                    ledgerDateSections.map((sec) => {
+                      const isDividerTarget =
+                        dropIndicator?.type === 'divider' && dropIndicator.keyOrDate === sec.date;
+                      const secHasMovable = sec.items.some((r) => r.sheetKey !== 'opening');
                       return (
-                        <tr key={row.id} className="hover:bg-slate-50/70 transition-colors">
-                          <td className="py-3 px-4 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
-                            {formatDateID(row.date)}
-                          </td>
-                          <td className="py-3 px-3 font-mono text-xs text-slate-500 whitespace-nowrap">
-                            {row.reference}
-                          </td>
-                          <td className="py-3 px-4">
-                            <p className="font-medium text-slate-900">{row.description}</p>
-                            <p className="text-xs text-slate-500">
-                              {row.type} · {row.counterpart}
-                            </p>
-                          </td>
-                          <td className="py-3 px-3 text-xs text-slate-500 whitespace-nowrap">
-                            {row.status}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono text-xs font-medium tabular-nums text-emerald-600 whitespace-nowrap">
-                            {row.deposit > 0 ? formatIDR(row.deposit) : '-'}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono text-xs font-medium tabular-nums text-red-600 whitespace-nowrap">
-                            {row.withdrawal > 0 ? formatIDR(row.withdrawal) : '-'}
-                          </td>
-                          <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
-                            {formatIDR(row.runningBalance)}
-                          </td>
-                          <td className="py-3 px-3 text-right">
-                            {canDelete && (
-                              <button
-                                type="button"
-                                aria-label={`Hapus transaksi ${row.description}`}
-                                onClick={() =>
-                                  requestConfirm({
-                                    title: 'Hapus Transaksi?',
-                                    description: `Transaksi "${row.description}" pada ${formatDateID(
-                                      row.date
-                                    )} akan dihapus permanen dan saldo rekening akan dihitung ulang.`,
-                                    confirmLabel: 'Hapus',
-                                    destructive: true,
-                                    onConfirm: async () => {
-                                      await deleteTransactionRow(
-                                        row.sheetKey as 'deposits' | 'expenses' | 'transfers',
-                                        row.rowIndex!
-                                      );
-                                    },
-                                  })
-                                }
-                                className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                        <React.Fragment key={`bank-sec-${sec.date}`}>
+                          {/* Garis Pemisah Tanggal */}
+                          <tr
+                            data-date-divider={sec.date}
+                            onDragOver={(e) => {
+                              if (!draggingKey || !secHasMovable) return;
+                              e.preventDefault();
+                              setDropIndicator({ type: 'divider', keyOrDate: sec.date });
+                            }}
+                            onDragLeave={() => {
+                              if (isDividerTarget) setDropIndicator(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const sourceKey = draggingKey || e.dataTransfer.getData('text/plain');
+                              setDraggingKey(null);
+                              setDropIndicator(null);
+                              if (sourceKey && secHasMovable) {
+                                void reorderTransaction(
+                                  ledgerOrderRefs,
+                                  sourceKey,
+                                  { type: 'divider', date: sec.date },
+                                  sortDir
+                                );
+                              }
+                            }}
+                            className={`border-y transition-colors ${
+                              isDividerTarget
+                                ? 'bg-blue-50/90 border-[#2F80ED]'
+                                : 'bg-slate-50/90 border-slate-200/80'
+                            }`}
+                          >
+                            <td colSpan={9} className="py-2 px-4">
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                                  <Calendar className="h-3.5 w-3.5 text-[#2F80ED] shrink-0" />
+                                  <span>{formatDateDividerLabel(sec.date)}</span>
+                                </span>
+                                <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                                  {isDividerTarget
+                                    ? `Lepas di sini untuk ubah tanggal ke ${formatDateID(sec.date)}`
+                                    : `${sec.items.length} mutasi`}
+                                </span>
+                              </div>
+                            </td>
+                          </tr>
+
+                          {sec.items.map((row) => {
+                            const isMovable = row.sheetKey !== 'opening';
+                            const canEdit = row.sheetKey !== 'opening';
+                            const canDelete =
+                              row.sheetKey !== 'opening' &&
+                              row.sheetKey !== 'journals' &&
+                              typeof row.rowIndex === 'number';
+                            const movableIdx = movableOrderRefs.findIndex(
+                              (m) => m.key === row.orderKey
+                            );
+                            const isFirstMovable = movableIdx <= 0;
+                            const isLastMovable =
+                              movableIdx === -1 || movableIdx >= movableOrderRefs.length - 1;
+                            const isDragging = draggingKey === row.orderKey;
+                            const isRowBefore =
+                              dropIndicator?.type === 'row' &&
+                              dropIndicator.keyOrDate === row.orderKey &&
+                              dropIndicator.position === 'before';
+                            const isRowAfter =
+                              dropIndicator?.type === 'row' &&
+                              dropIndicator.keyOrDate === row.orderKey &&
+                              dropIndicator.position === 'after';
+
+                            return (
+                              <tr
+                                key={row.id}
+                                data-tx-key={row.orderKey}
+                                draggable={isMovable}
+                                onDragStart={(e) => {
+                                  if (!isMovable) return;
+                                  setDraggingKey(row.orderKey);
+                                  e.dataTransfer.effectAllowed = 'move';
+                                  e.dataTransfer.setData('text/plain', row.orderKey);
+                                }}
+                                onDragEnd={() => {
+                                  setDraggingKey(null);
+                                  setDropIndicator(null);
+                                }}
+                                onDragOver={(e) => {
+                                  if (!isMovable || !draggingKey || draggingKey === row.orderKey) {
+                                    return;
+                                  }
+                                  e.preventDefault();
+                                  const rect = e.currentTarget.getBoundingClientRect();
+                                  const pos =
+                                    e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                                  setDropIndicator({
+                                    type: 'row',
+                                    keyOrDate: row.orderKey,
+                                    position: pos,
+                                  });
+                                }}
+                                onDrop={(e) => {
+                                  e.preventDefault();
+                                  const sourceKey =
+                                    draggingKey || e.dataTransfer.getData('text/plain');
+                                  const pos =
+                                    dropIndicator?.type === 'row' &&
+                                    dropIndicator.keyOrDate === row.orderKey
+                                      ? dropIndicator.position ?? 'after'
+                                      : 'after';
+                                  setDraggingKey(null);
+                                  setDropIndicator(null);
+                                  if (isMovable && sourceKey && sourceKey !== row.orderKey) {
+                                    void reorderTransaction(
+                                      ledgerOrderRefs,
+                                      sourceKey,
+                                      { type: 'row', targetKey: row.orderKey, position: pos },
+                                      sortDir
+                                    );
+                                  }
+                                }}
+                                className={`transition-colors ${
+                                  isDragging ? 'opacity-45 bg-blue-50/40' : 'hover:bg-slate-50/70'
+                                } ${isRowBefore ? 'border-t-2 border-t-[#2F80ED]' : ''} ${
+                                  isRowAfter ? 'border-b-2 border-b-[#2F80ED]' : ''
+                                }`}
                               >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
-                          </td>
-                        </tr>
+                                <td className="py-3 pl-3 pr-2 whitespace-nowrap">
+                                  {isMovable ? (
+                                    <div className="inline-flex items-center gap-0.5 text-slate-400">
+                                      <span
+                                        title="Seret untuk menggeser posisi"
+                                        className="cursor-grab active:cursor-grabbing rounded p-1 hover:bg-slate-100 hover:text-slate-700"
+                                      >
+                                        <GripVertical className="h-3.5 w-3.5" />
+                                      </span>
+                                      <div className="flex flex-col">
+                                        <button
+                                          type="button"
+                                          disabled={isFirstMovable}
+                                          aria-label={`Geser ${row.description} ke atas`}
+                                          title="Geser ke atas"
+                                          onClick={() =>
+                                            void reorderTransaction(
+                                              ledgerOrderRefs,
+                                              row.orderKey,
+                                              { type: 'step', direction: 'up' },
+                                              sortDir
+                                            )
+                                          }
+                                          className="rounded p-0.5 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25 disabled:pointer-events-none"
+                                        >
+                                          <ChevronUp className="h-3 w-3" />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isLastMovable}
+                                          aria-label={`Geser ${row.description} ke bawah`}
+                                          title="Geser ke bawah (melewati batas tanggal mengubah tanggal)"
+                                          onClick={() =>
+                                            void reorderTransaction(
+                                              ledgerOrderRefs,
+                                              row.orderKey,
+                                              { type: 'step', direction: 'down' },
+                                              sortDir
+                                            )
+                                          }
+                                          className="rounded p-0.5 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25 disabled:pointer-events-none"
+                                        >
+                                          <ChevronDown className="h-3 w-3" />
+                                        </button>
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <span className="text-[10px] text-slate-300 pl-2">Tetap</span>
+                                  )}
+                                </td>
+                                <td className="py-3 px-3 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
+                                  {formatDateID(row.date)}
+                                </td>
+                                <td className="py-3 px-3 font-mono text-xs text-slate-500 whitespace-nowrap">
+                                  {row.reference}
+                                </td>
+                                <td className="py-3 px-4">
+                                  <p className="font-medium text-slate-900">{row.description}</p>
+                                  <p className="text-xs text-slate-500">
+                                    {row.type} · {row.counterpart}
+                                  </p>
+                                </td>
+                                <td className="py-3 px-3 text-xs text-slate-500 whitespace-nowrap">
+                                  {row.status}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-xs font-medium tabular-nums text-emerald-600 whitespace-nowrap">
+                                  {row.deposit > 0 ? formatIDR(row.deposit) : '-'}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-xs font-medium tabular-nums text-red-600 whitespace-nowrap">
+                                  {row.withdrawal > 0 ? formatIDR(row.withdrawal) : '-'}
+                                </td>
+                                <td className="py-3 px-4 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
+                                  {formatIDR(row.runningBalance)}
+                                </td>
+                                <td className="py-3 px-3 text-right whitespace-nowrap">
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    {canEdit && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Edit transaksi ${row.description}`}
+                                        title="Edit transaksi"
+                                        onClick={() => handleEditLedgerRow(row)}
+                                        className="rounded p-1.5 text-slate-400 hover:bg-blue-50 hover:text-[#2F80ED] transition-colors"
+                                      >
+                                        <Pencil className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                    {canDelete && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Hapus transaksi ${row.description}`}
+                                        title="Hapus transaksi"
+                                        onClick={() =>
+                                          requestConfirm({
+                                            title: 'Hapus Transaksi?',
+                                            description: `Transaksi "${row.description}" pada ${formatDateID(
+                                              row.date
+                                            )} akan dihapus permanen dan saldo rekening akan dihitung ulang.`,
+                                            confirmLabel: 'Hapus',
+                                            destructive: true,
+                                            onConfirm: async () => {
+                                              await deleteTransactionRow(
+                                                row.sheetKey as 'deposits' | 'expenses' | 'transfers',
+                                                row.rowIndex!
+                                              );
+                                            },
+                                          })
+                                        }
+                                        className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors"
+                                      >
+                                        <Trash2 className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </React.Fragment>
                       );
                     })
                   )}

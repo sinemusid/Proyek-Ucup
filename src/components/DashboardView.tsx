@@ -16,10 +16,14 @@ import {
   ArrowLeftRight,
   ArrowUpRight,
   Calendar,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Eye,
   EyeOff,
+  GripVertical,
   MessageSquareText,
+  Pencil,
   Plus,
   TrendingDown,
   TrendingUp,
@@ -28,6 +32,7 @@ import { useFinance } from '../context/FinanceContext';
 import {
   getDashboardMetrics,
   type DashboardPeriodPreset,
+  type DashboardRecentTransaction,
 } from '../utils/accounting';
 import {
   isAllKpiHidden,
@@ -39,6 +44,11 @@ import {
   type KpiPrivacyMap,
 } from '../utils/dashboardPrivacy';
 import { formatCompactIDR, formatDateID, formatIDR, toISODate } from '../utils/formatters';
+import {
+  formatDateDividerLabel,
+  groupByDateSections,
+  type OrderableRowRef,
+} from '../utils/transactionOrder';
 
 const DONUT_COLORS = ['#2F80ED', '#10B981', '#F59E0B', '#6366F1', '#EF4444', '#64748B'];
 
@@ -123,10 +133,27 @@ function CardEyeButton({
 }
 
 export function DashboardView() {
-  const { dataset, setActiveModal, setAiChatOpen, navigate, openBankDetail, openReport } = useFinance();
+  const {
+    dataset,
+    txOrderMap,
+    setActiveModal,
+    setAiChatOpen,
+    navigate,
+    openBankDetail,
+    openReport,
+    reorderTransaction,
+  } = useFinance();
 
   // Privacy state persisted in localStorage
   const [kpiPrivacy, setKpiPrivacy] = useState<KpiPrivacyMap>(() => loadKpiPrivacyState());
+
+  // Drag & drop state for Recent Transactions
+  const [draggingKey, setDraggingKey] = useState<string | null>(null);
+  const [dropIndicator, setDropIndicator] = useState<{
+    type: 'row' | 'divider';
+    keyOrDate: string;
+    position?: 'before' | 'after';
+  } | null>(null);
 
   useEffect(() => {
     saveKpiPrivacyState(kpiPrivacy);
@@ -153,13 +180,41 @@ export function DashboardView() {
 
   const metrics = useMemo(
     () =>
-      getDashboardMetrics(dataset, new Date(), {
-        preset: periodPreset,
-        customStart,
-        customEnd,
-      }),
-    [dataset, periodPreset, customStart, customEnd]
+      getDashboardMetrics(
+        dataset,
+        new Date(),
+        {
+          preset: periodPreset,
+          customStart,
+          customEnd,
+        },
+        txOrderMap
+      ),
+    [dataset, periodPreset, customStart, customEnd, txOrderMap]
   );
+
+  const recentDateSections = useMemo(
+    () => groupByDateSections(metrics.recentTransactions, (tx) => tx.date),
+    [metrics.recentTransactions]
+  );
+
+  const recentOrderRefs = useMemo<OrderableRowRef[]>(
+    () => metrics.recentTransactions.map((tx) => ({ key: tx.orderKey, date: tx.date })),
+    [metrics.recentTransactions]
+  );
+
+  const handleEditRecentTx = (tx: DashboardRecentTransaction) => {
+    if (tx.sheetKey === 'expenses') {
+      const found = dataset.expenses.find((e) => e.rowIndex === tx.rowIndex);
+      if (found) setActiveModal({ type: 'expense', editing: found });
+    } else if (tx.sheetKey === 'deposits') {
+      const found = dataset.deposits.find((d) => d.rowIndex === tx.rowIndex);
+      if (found) setActiveModal({ type: 'deposit', editing: found });
+    } else if (tx.sheetKey === 'transfers') {
+      const found = dataset.transfers.find((t) => t.rowIndex === tx.rowIndex);
+      if (found) setActiveModal({ type: 'transfer', editing: found });
+    }
+  };
 
   const totalDonut = useMemo(
     () => metrics.expenseComposition.reduce((s, item) => s + item.value, 0),
@@ -709,7 +764,7 @@ export function DashboardView() {
             <h2 className="text-sm font-semibold text-slate-900">Transaksi Terbaru</h2>
             <p className="text-xs text-slate-500">
               {metrics.totalTransactionsInRange > 0
-                ? `Menampilkan ${metrics.recentTransactions.length} dari ${metrics.totalTransactionsInRange} mutasi (${periodRangeDisplay})`
+                ? `Menampilkan ${metrics.recentTransactions.length} dari ${metrics.totalTransactionsInRange} mutasi (${periodRangeDisplay}) · Geser baris melewati garis tanggal untuk memindahkan tanggal`
                 : `Periode ${periodRangeDisplay}`}
             </p>
           </div>
@@ -727,16 +782,18 @@ export function DashboardView() {
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
-                <th className="py-2.5 px-5">Tanggal</th>
-                <th className="py-2.5 px-4">Jenis</th>
+                <th className="py-2.5 pl-4 pr-2 w-10">Urutan</th>
+                <th className="py-2.5 px-3">Tanggal</th>
+                <th className="py-2.5 px-3">Jenis</th>
                 <th className="py-2.5 px-4">Keterangan & Rekening</th>
-                <th className="py-2.5 px-5 text-right">Jumlah (IDR)</th>
+                <th className="py-2.5 px-4 text-right">Jumlah (IDR)</th>
+                <th className="py-2.5 pl-2 pr-4 text-right w-24">Aksi</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-sm">
               {metrics.recentTransactions.length === 0 ? (
                 <tr>
-                  <td colSpan={4} className="py-10 px-5 text-center">
+                  <td colSpan={6} className="py-10 px-5 text-center">
                     <p className="text-sm font-medium text-slate-700">
                       Tidak ada transaksi pada periode {periodRangeDisplay}
                     </p>
@@ -755,55 +812,227 @@ export function DashboardView() {
                   </td>
                 </tr>
               ) : (
-                metrics.recentTransactions.map((tx) => (
-                  <tr
-                    key={tx.id}
-                    className="hover:bg-slate-50/80 transition-colors"
-                  >
-                    <td className="py-3 px-5 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
-                      {formatDateID(tx.date)}
-                    </td>
-                    <td className="py-3 px-4 whitespace-nowrap">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700">
-                        {tx.kind === 'Setoran' && (
-                          <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-600" />
-                        )}
-                        {tx.kind === 'Pengeluaran' && (
-                          <ArrowUpRight className="h-3.5 w-3.5 text-red-500" />
-                        )}
-                        {tx.kind === 'Transfer' && (
-                          <ArrowLeftRight className="h-3.5 w-3.5 text-[#2F80ED]" />
-                        )}
-                        <span>{tx.kind}</span>
-                      </span>
-                    </td>
-                    <td className="py-3 px-4">
-                      <button
-                        type="button"
-                        onClick={() => openBankDetail(tx.accountName)}
-                        className="text-left group"
+                recentDateSections.map((sec) => {
+                  const isDividerTarget =
+                    dropIndicator?.type === 'divider' && dropIndicator.keyOrDate === sec.date;
+                  return (
+                    <React.Fragment key={`dash-sec-${sec.date}`}>
+                      {/* Garis Pemisah Tanggal */}
+                      <tr
+                        data-date-divider={sec.date}
+                        onDragOver={(e) => {
+                          if (!draggingKey) return;
+                          e.preventDefault();
+                          setDropIndicator({ type: 'divider', keyOrDate: sec.date });
+                        }}
+                        onDragLeave={() => {
+                          if (isDividerTarget) setDropIndicator(null);
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          const sourceKey = draggingKey || e.dataTransfer.getData('text/plain');
+                          setDraggingKey(null);
+                          setDropIndicator(null);
+                          if (sourceKey) {
+                            void reorderTransaction(
+                              recentOrderRefs,
+                              sourceKey,
+                              { type: 'divider', date: sec.date },
+                              'desc'
+                            );
+                          }
+                        }}
+                        className={`border-y transition-colors ${
+                          isDividerTarget
+                            ? 'bg-blue-50/90 border-[#2F80ED]'
+                            : 'bg-slate-50/90 border-slate-200/80'
+                        }`}
                       >
-                        <p className="font-medium text-slate-900 group-hover:text-[#2F80ED] transition-colors">
-                          {tx.title}
-                        </p>
-                        <p className="text-xs text-slate-500">{tx.subtitle}</p>
-                      </button>
-                    </td>
-                    <td
-                      className={`py-3 px-5 text-right font-mono font-medium tabular-nums whitespace-nowrap ${
-                        tx.kind === 'Setoran'
-                          ? 'text-emerald-600'
-                          : tx.kind === 'Pengeluaran'
-                          ? 'text-red-600'
-                          : 'text-slate-700'
-                      }`}
-                    >
-                      {tx.kind === 'Setoran'
-                        ? `+${formatIDR(tx.amount)}`
-                        : formatIDR(tx.amount)}
-                    </td>
-                  </tr>
-                ))
+                        <td colSpan={6} className="py-2 px-4">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="inline-flex items-center gap-2 font-semibold text-slate-700">
+                              <Calendar className="h-3.5 w-3.5 text-[#2F80ED] shrink-0" />
+                              <span>{formatDateDividerLabel(sec.date)}</span>
+                            </span>
+                            <span className="text-[11px] font-medium text-slate-400 tabular-nums">
+                              {isDividerTarget
+                                ? `Lepas di sini untuk ubah tanggal ke ${formatDateID(sec.date)}`
+                                : `${sec.items.length} transaksi`}
+                            </span>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {sec.items.map((tx) => {
+                        const globalIdx = metrics.recentTransactions.findIndex(
+                          (item) => item.orderKey === tx.orderKey
+                        );
+                        const isFirst = globalIdx === 0;
+                        const isLast = globalIdx === metrics.recentTransactions.length - 1;
+                        const isDragging = draggingKey === tx.orderKey;
+                        const isRowBefore =
+                          dropIndicator?.type === 'row' &&
+                          dropIndicator.keyOrDate === tx.orderKey &&
+                          dropIndicator.position === 'before';
+                        const isRowAfter =
+                          dropIndicator?.type === 'row' &&
+                          dropIndicator.keyOrDate === tx.orderKey &&
+                          dropIndicator.position === 'after';
+
+                        return (
+                          <tr
+                            key={tx.id}
+                            data-tx-key={tx.orderKey}
+                            draggable
+                            onDragStart={(e) => {
+                              setDraggingKey(tx.orderKey);
+                              e.dataTransfer.effectAllowed = 'move';
+                              e.dataTransfer.setData('text/plain', tx.orderKey);
+                            }}
+                            onDragEnd={() => {
+                              setDraggingKey(null);
+                              setDropIndicator(null);
+                            }}
+                            onDragOver={(e) => {
+                              if (!draggingKey || draggingKey === tx.orderKey) return;
+                              e.preventDefault();
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const pos = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+                              setDropIndicator({
+                                type: 'row',
+                                keyOrDate: tx.orderKey,
+                                position: pos,
+                              });
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const sourceKey = draggingKey || e.dataTransfer.getData('text/plain');
+                              const pos =
+                                dropIndicator?.type === 'row' && dropIndicator.keyOrDate === tx.orderKey
+                                  ? dropIndicator.position ?? 'after'
+                                  : 'after';
+                              setDraggingKey(null);
+                              setDropIndicator(null);
+                              if (sourceKey && sourceKey !== tx.orderKey) {
+                                void reorderTransaction(
+                                  recentOrderRefs,
+                                  sourceKey,
+                                  { type: 'row', targetKey: tx.orderKey, position: pos },
+                                  'desc'
+                                );
+                              }
+                            }}
+                            className={`transition-colors ${
+                              isDragging ? 'opacity-45 bg-blue-50/40' : 'hover:bg-slate-50/80'
+                            } ${isRowBefore ? 'border-t-2 border-t-[#2F80ED]' : ''} ${
+                              isRowAfter ? 'border-b-2 border-b-[#2F80ED]' : ''
+                            }`}
+                          >
+                            <td className="py-3 pl-3 pr-2 whitespace-nowrap">
+                              <div className="inline-flex items-center gap-0.5 text-slate-400">
+                                <span
+                                  title="Seret untuk menggeser posisi"
+                                  className="cursor-grab active:cursor-grabbing rounded p-1 hover:bg-slate-100 hover:text-slate-700"
+                                >
+                                  <GripVertical className="h-3.5 w-3.5" />
+                                </span>
+                                <div className="flex flex-col">
+                                  <button
+                                    type="button"
+                                    disabled={isFirst}
+                                    aria-label={`Geser ${tx.title} ke atas`}
+                                    title="Geser ke atas"
+                                    onClick={() =>
+                                      void reorderTransaction(
+                                        recentOrderRefs,
+                                        tx.orderKey,
+                                        { type: 'step', direction: 'up' },
+                                        'desc'
+                                      )
+                                    }
+                                    className="rounded p-0.5 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25 disabled:pointer-events-none"
+                                  >
+                                    <ChevronUp className="h-3 w-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isLast}
+                                    aria-label={`Geser ${tx.title} ke bawah`}
+                                    title="Geser ke bawah (melewati batas tanggal mengubah tanggal)"
+                                    onClick={() =>
+                                      void reorderTransaction(
+                                        recentOrderRefs,
+                                        tx.orderKey,
+                                        { type: 'step', direction: 'down' },
+                                        'desc'
+                                      )
+                                    }
+                                    className="rounded p-0.5 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-25 disabled:pointer-events-none"
+                                  >
+                                    <ChevronDown className="h-3 w-3" />
+                                  </button>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 font-mono text-xs tabular-nums text-slate-600 whitespace-nowrap">
+                              {formatDateID(tx.date)}
+                            </td>
+                            <td className="py-3 px-3 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                                {tx.kind === 'Setoran' && (
+                                  <ArrowDownLeft className="h-3.5 w-3.5 text-emerald-600" />
+                                )}
+                                {tx.kind === 'Pengeluaran' && (
+                                  <ArrowUpRight className="h-3.5 w-3.5 text-red-500" />
+                                )}
+                                {tx.kind === 'Transfer' && (
+                                  <ArrowLeftRight className="h-3.5 w-3.5 text-[#2F80ED]" />
+                                )}
+                                <span>{tx.kind}</span>
+                              </span>
+                            </td>
+                            <td className="py-3 px-4">
+                              <button
+                                type="button"
+                                onClick={() => openBankDetail(tx.accountName)}
+                                className="text-left group"
+                              >
+                                <p className="font-medium text-slate-900 group-hover:text-[#2F80ED] transition-colors">
+                                  {tx.title}
+                                </p>
+                                <p className="text-xs text-slate-500">{tx.subtitle}</p>
+                              </button>
+                            </td>
+                            <td
+                              className={`py-3 px-4 text-right font-mono font-medium tabular-nums whitespace-nowrap ${
+                                tx.kind === 'Setoran'
+                                  ? 'text-emerald-600'
+                                  : tx.kind === 'Pengeluaran'
+                                  ? 'text-red-600'
+                                  : 'text-slate-700'
+                              }`}
+                            >
+                              {tx.kind === 'Setoran'
+                                ? `+${formatIDR(tx.amount)}`
+                                : formatIDR(tx.amount)}
+                            </td>
+                            <td className="py-3 pl-2 pr-4 text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                aria-label={`Edit transaksi ${tx.title}`}
+                                title="Edit transaksi"
+                                onClick={() => handleEditRecentTx(tx)}
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-md text-slate-400 hover:bg-blue-50 hover:text-[#2F80ED] transition-colors"
+                              >
+                                <Pencil className="h-3.5 w-3.5" />
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </React.Fragment>
+                  );
+                })
               )}
             </tbody>
           </table>

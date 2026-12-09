@@ -132,6 +132,7 @@ export type NavPage =
   | 'dashboard'
   | 'banking'
   | 'banking-detail'
+  | 'budgeting'
   | 'journals'
   | 'chart-of-accounts'
   | 'reports'
@@ -183,6 +184,17 @@ export interface AddExpensePayload {
   }>;
 }
 
+export interface UpdateExpensePayload {
+  rowIndex: number;
+  expenseDate: string;
+  paidThrough: string;
+  vendor: string;
+  reference: string;
+  expenseAccount: string;
+  expenseDescription: string;
+  expenseAmount: number;
+}
+
 export interface AddDepositPayload {
   transactionDate: string;
   fromAccount: string;
@@ -193,6 +205,10 @@ export interface AddDepositPayload {
   total: number;
 }
 
+export interface UpdateDepositPayload extends AddDepositPayload {
+  rowIndex: number;
+}
+
 export interface AddTransferPayload {
   transactionDate: string;
   fromAccount: string;
@@ -200,6 +216,10 @@ export interface AddTransferPayload {
   reference: string;
   description: string;
   total: number;
+}
+
+export interface UpdateTransferPayload extends AddTransferPayload {
+  rowIndex: number;
 }
 
 export interface AddJournalPayload {
@@ -215,6 +235,12 @@ export interface AddJournalPayload {
     debit: number;
     credit: number;
   }>;
+}
+
+export interface UpdateJournalPayload extends AddJournalPayload {
+  journalId: string;
+  journalNumber: number;
+  oldRowIndices: number[];
 }
 
 export interface AddAccountPayload {
@@ -257,4 +283,23 @@ export interface ToastMessage {
   type: 'success' | 'error' | 'info';
   title: string;
   message?: string;
+}
+
+export interface BudgetItem {
+  id: string;
+  accountName: string;
+  monthKey: string; // YYYY-MM
+  amount: number;
+  alertThresholdPct: number; // e.g., 80
+  notes: string;
+  updatedAt: string;
+}
+
+export interface BudgetItemPayload {
+  id?: string;
+  accountName: string;
+  monthKey: string;
+  amount: number;
+  alertThresholdPct: number;
+  notes: string;
 }

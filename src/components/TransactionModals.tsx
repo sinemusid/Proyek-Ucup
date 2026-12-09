@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, X, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
-import type { BankDetail } from '../types/finance';
+import type { BankDetail, Deposit, Expense, Transfer } from '../types/finance';
 import {
   calculateBankAccountBalance,
   getEligibleDepositSourceAccounts,
@@ -65,8 +65,14 @@ function ModalBackdrop({
 /* ============================================================================
  * 1. Expense Modal (Supports Single & Multi-Item / Split Expense)
  * ==========================================================================*/
-function ExpenseModal({ defaultAccount }: { defaultAccount?: string }) {
-  const { dataset, addExpense, setActiveModal, isSubmitting } = useFinance();
+function ExpenseModal({
+  defaultAccount,
+  editing,
+}: {
+  defaultAccount?: string;
+  editing?: Expense;
+}) {
+  const { dataset, addExpense, updateExpense, setActiveModal, isSubmitting } = useFinance();
 
   const paymentAccounts = useMemo(
     () => dataset.bankDetails.filter((b) => b.status === 'Active'),
@@ -100,18 +106,26 @@ function ExpenseModal({ defaultAccount }: { defaultAccount?: string }) {
   }, [dataset.accounts]);
 
   const defaultBank =
+    editing?.paidThrough ||
     defaultAccount ||
     paymentAccounts.find((b) => b.isPrimary)?.accountName ||
     paymentAccounts[0]?.accountName ||
     'BSI - Pribadi';
 
-  const [expenseDate, setExpenseDate] = useState(getTodayISO());
+  const [expenseDate, setExpenseDate] = useState(editing?.expenseDate?.slice(0, 10) || getTodayISO());
   const [paidThrough, setPaidThrough] = useState(defaultBank);
-  const [reference, setReference] = useState('');
-  const [vendor, setVendor] = useState('');
+  const [reference, setReference] = useState(editing?.reference ?? '');
+  const [vendor, setVendor] = useState(editing?.vendor ?? '');
   const [items, setItems] = useState<
     Array<{ id: string; expenseAccount: string; expenseDescription: string; expenseAmount: string }>
-  >([{ id: 'row-1', expenseAccount: 'Konsumsi', expenseDescription: '', expenseAmount: '' }]);
+  >([
+    {
+      id: 'row-1',
+      expenseAccount: editing?.expenseAccount || 'Konsumsi',
+      expenseDescription: editing?.expenseDescription || '',
+      expenseAmount: editing ? String(editing.expenseAmount) : '',
+    },
+  ]);
   const [error, setError] = useState('');
 
   const grandTotal = useMemo(
@@ -157,6 +171,22 @@ function ExpenseModal({ defaultAccount }: { defaultAccount?: string }) {
       return;
     }
 
+    if (editing) {
+      const first = validItems[0];
+      const ok = await updateExpense({
+        rowIndex: editing.rowIndex,
+        expenseDate,
+        paidThrough,
+        vendor: vendor.trim(),
+        reference: reference.trim(),
+        expenseAccount: first.expenseAccount,
+        expenseDescription: first.expenseDescription,
+        expenseAmount: first.expenseAmount,
+      });
+      if (ok) setActiveModal(null);
+      return;
+    }
+
     const ok = await addExpense({
       expenseDate,
       paidThrough,
@@ -169,8 +199,12 @@ function ExpenseModal({ defaultAccount }: { defaultAccount?: string }) {
 
   return (
     <ModalBackdrop
-      title="Catat Pengeluaran"
-      subtitle="Mendukung pengeluaran tunggal maupun rincian multi-item (split expense) dalam satu transaksi."
+      title={editing ? 'Edit Pengeluaran' : 'Catat Pengeluaran'}
+      subtitle={
+        editing
+          ? 'Perbarui detail pengeluaran yang sudah tercatat. Saldo rekening akan dihitung ulang.'
+          : 'Mendukung pengeluaran tunggal maupun rincian multi-item (split expense) dalam satu transaksi.'
+      }
       onClose={() => setActiveModal(null)}
       maxWidth="max-w-3xl"
     >
@@ -320,14 +354,20 @@ function ExpenseModal({ defaultAccount }: { defaultAccount?: string }) {
           </div>
 
           <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-            <button
-              type="button"
-              onClick={addItemRow}
-              className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#2F80ED] hover:bg-blue-50 transition-colors"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Tambah Baris Item
-            </button>
+            {!editing ? (
+              <button
+                type="button"
+                onClick={addItemRow}
+                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-[#2F80ED] hover:bg-blue-50 transition-colors"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Tambah Baris Item
+              </button>
+            ) : (
+              <span className="text-xs text-slate-400">
+                Mengedit 1 baris pengeluaran (Baris #{editing.rowIndex})
+              </span>
+            )}
 
             <div className="flex items-center gap-4 text-sm">
               <span className="text-slate-500">Total Pengeluaran:</span>
@@ -351,7 +391,7 @@ function ExpenseModal({ defaultAccount }: { defaultAccount?: string }) {
             disabled={isSubmitting}
             className="rounded-md bg-[#2F80ED] px-4 py-2 text-sm font-medium text-white hover:bg-[#1D6FD8] disabled:opacity-60"
           >
-            {isSubmitting ? 'Menyimpan...' : 'Simpan Pengeluaran'}
+            {isSubmitting ? 'Menyimpan...' : editing ? 'Simpan Perubahan' : 'Simpan Pengeluaran'}
           </button>
         </div>
       </form>
@@ -365,11 +405,13 @@ function ExpenseModal({ defaultAccount }: { defaultAccount?: string }) {
 function DepositModal({
   defaultAccount,
   defaultFromAccount,
+  editing,
 }: {
   defaultAccount?: string;
   defaultFromAccount?: string;
+  editing?: Deposit;
 }) {
-  const { dataset, addDeposit, setActiveModal, isSubmitting } = useFinance();
+  const { dataset, addDeposit, updateDeposit, setActiveModal, isSubmitting } = useFinance();
 
   const bankAccounts = useMemo(
     () => dataset.bankDetails.filter((b) => b.status === 'Active'),
@@ -402,20 +444,21 @@ function DepositModal({
     return Array.from(groups.entries()).filter(([, list]) => list.length > 0);
   }, [sourceAccounts]);
 
-  const [transactionDate, setTransactionDate] = useState(getTodayISO());
+  const [transactionDate, setTransactionDate] = useState(editing?.transactionDate?.slice(0, 10) || getTodayISO());
   const [fromAccount, setFromAccount] = useState(
-    defaultFromAccount || sourceAccounts[0]?.accountName || 'Gaji.'
+    editing?.fromAccount || defaultFromAccount || sourceAccounts[0]?.accountName || 'Gaji.'
   );
   const [toAccount, setToAccount] = useState(
-    defaultAccount ||
+    editing?.toAccount ||
+      defaultAccount ||
       bankAccounts.find((b) => b.isPrimary)?.accountName ||
       bankAccounts[0]?.accountName ||
       'BSI - Pribadi'
   );
-  const [paymentMode, setPaymentMode] = useState('Transfer Bank');
-  const [description, setDescription] = useState('');
-  const [reference, setReference] = useState('');
-  const [total, setTotal] = useState('');
+  const [paymentMode, setPaymentMode] = useState(editing?.paymentMode || 'Transfer Bank');
+  const [description, setDescription] = useState(editing?.description ?? '');
+  const [reference, setReference] = useState(editing?.reference ?? '');
+  const [total, setTotal] = useState(editing ? String(editing.total) : '');
   const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -426,6 +469,22 @@ function DepositModal({
       setError('Mohon lengkapi semua kolom wajib dan pastikan jumlah setoran lebih dari 0.');
       return;
     }
+
+    if (editing) {
+      const ok = await updateDeposit({
+        rowIndex: editing.rowIndex,
+        transactionDate,
+        fromAccount,
+        toAccount,
+        paymentMode,
+        reference: reference.trim(),
+        description: description.trim(),
+        total: num,
+      });
+      if (ok) setActiveModal(null);
+      return;
+    }
+
     const ok = await addDeposit({
       transactionDate,
       fromAccount,
@@ -440,8 +499,12 @@ function DepositModal({
 
   return (
     <ModalBackdrop
-      title="Catat Setoran"
-      subtitle="Catat pemasukan pendapatan (Gaji, Fee, Penjualan) atau penerimaan pengembalian Piutang."
+      title={editing ? 'Edit Setoran' : 'Catat Setoran'}
+      subtitle={
+        editing
+          ? 'Perbarui detail setoran atau pemasukan yang sudah tercatat.'
+          : 'Catat pemasukan pendapatan (Gaji, Fee, Penjualan) atau penerimaan pengembalian Piutang.'
+      }
       onClose={() => setActiveModal(null)}
     >
       <form onSubmit={handleSubmit} className="p-5 space-y-4">
@@ -580,7 +643,7 @@ function DepositModal({
             disabled={isSubmitting}
             className="rounded-md bg-[#2F80ED] px-4 py-2 text-sm font-medium text-white hover:bg-[#1D6FD8] disabled:opacity-60"
           >
-            {isSubmitting ? 'Menyimpan...' : 'Simpan Setoran'}
+            {isSubmitting ? 'Menyimpan...' : editing ? 'Simpan Perubahan' : 'Simpan Setoran'}
           </button>
         </div>
       </form>
@@ -594,11 +657,13 @@ function DepositModal({
 function TransferModal({
   defaultFromAccount,
   defaultToAccount,
+  editing,
 }: {
   defaultFromAccount?: string;
   defaultToAccount?: string;
+  editing?: Transfer;
 }) {
-  const { dataset, addTransfer, setActiveModal, isSubmitting } = useFinance();
+  const { dataset, addTransfer, updateTransfer, setActiveModal, isSubmitting } = useFinance();
 
   const transferableAccounts = useMemo(
     () => getEligibleTransferAccounts(dataset.accounts),
@@ -631,23 +696,25 @@ function TransferModal({
     (a) => a.accountType === 'Bank' || a.accountType === 'Cash'
   );
   const initialFrom =
+    editing?.fromAccount ||
     defaultFromAccount ||
     primaryBankName ||
     bankCashList[0]?.accountName ||
     transferableAccounts[0]?.accountName ||
     'BSI - Pribadi';
   const initialTo =
+    editing?.toAccount ||
     defaultToAccount ||
     bankCashList.find((a) => a.accountName !== initialFrom)?.accountName ||
     transferableAccounts.find((a) => a.accountName !== initialFrom)?.accountName ||
     'Dana';
 
-  const [transactionDate, setTransactionDate] = useState(getTodayISO());
+  const [transactionDate, setTransactionDate] = useState(editing?.transactionDate?.slice(0, 10) || getTodayISO());
   const [fromAccount, setFromAccount] = useState(initialFrom);
   const [toAccount, setToAccount] = useState(initialTo);
-  const [total, setTotal] = useState('');
-  const [reference, setReference] = useState('');
-  const [description, setDescription] = useState('');
+  const [total, setTotal] = useState(editing ? String(editing.total) : '');
+  const [reference, setReference] = useState(editing?.reference ?? '');
+  const [description, setDescription] = useState(editing?.description ?? '');
   const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -666,6 +733,21 @@ function TransferModal({
       setError('Jumlah transfer harus lebih dari 0.');
       return;
     }
+
+    if (editing) {
+      const ok = await updateTransfer({
+        rowIndex: editing.rowIndex,
+        transactionDate,
+        fromAccount,
+        toAccount,
+        reference: reference.trim(),
+        description: description.trim() || `Transfer ${fromAccount} ke ${toAccount}`,
+        total: num,
+      });
+      if (ok) setActiveModal(null);
+      return;
+    }
+
     const ok = await addTransfer({
       transactionDate,
       fromAccount,
@@ -679,8 +761,12 @@ function TransferModal({
 
   return (
     <ModalBackdrop
-      title="Transfer Dana"
-      subtitle="Pindahkan saldo antar rekening Bank/Kas, alokasi Tabungan, pemberian/pelunasan Piutang, atau pembayaran Utang."
+      title={editing ? 'Edit Transfer Dana' : 'Transfer Dana'}
+      subtitle={
+        editing
+          ? 'Perbarui detail transfer dana yang sudah tercatat.'
+          : 'Pindahkan saldo antar rekening Bank/Kas, alokasi Tabungan, pemberian/pelunasan Piutang, atau pembayaran Utang.'
+      }
       onClose={() => setActiveModal(null)}
     >
       <form onSubmit={handleSubmit} className="p-5 space-y-4">
@@ -809,7 +895,7 @@ function TransferModal({
             disabled={isSubmitting}
             className="rounded-md bg-[#2F80ED] px-4 py-2 text-sm font-medium text-white hover:bg-[#1D6FD8] disabled:opacity-60"
           >
-            {isSubmitting ? 'Menyimpan...' : 'Simpan Transfer'}
+            {isSubmitting ? 'Menyimpan...' : editing ? 'Simpan Perubahan' : 'Simpan Transfer'}
           </button>
         </div>
       </form>
@@ -1234,12 +1320,13 @@ export function ActiveModalsHost() {
 
   switch (activeModal.type) {
     case 'expense':
-      return <ExpenseModal defaultAccount={activeModal.defaultAccount} />;
+      return <ExpenseModal defaultAccount={activeModal.defaultAccount} editing={activeModal.editing} />;
     case 'deposit':
       return (
         <DepositModal
           defaultAccount={activeModal.defaultAccount}
           defaultFromAccount={activeModal.defaultFromAccount}
+          editing={activeModal.editing}
         />
       );
     case 'transfer':
@@ -1247,6 +1334,7 @@ export function ActiveModalsHost() {
         <TransferModal
           defaultFromAccount={activeModal.defaultFromAccount}
           defaultToAccount={activeModal.defaultToAccount}
+          editing={activeModal.editing}
         />
       );
     case 'bank-account':

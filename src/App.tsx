@@ -2,6 +2,7 @@ import React from 'react';
 import { CloudOff, Loader2, RefreshCw, Settings } from 'lucide-react';
 import { AIChatDrawer } from './components/AIChatDrawer';
 import { BankingOverview, BankDetailView } from './components/BankingView';
+import { BudgetingView } from './components/BudgetingView';
 import { ChartOfAccountsView } from './components/ChartOfAccountsView';
 import { DashboardView } from './components/DashboardView';
 import { Layout } from './components/Layout';
@@ -88,6 +89,8 @@ function PageContent() {
       return <BankingOverview />;
     case 'banking-detail':
       return <BankDetailView />;
+    case 'budgeting':
+      return <BudgetingView />;
     case 'journals':
       return <ManualJournalsView />;
     case 'chart-of-accounts':

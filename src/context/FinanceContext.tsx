@@ -23,21 +23,47 @@ import type {
   AddReconciliationPayload,
   AddTransferPayload,
   BankDetail,
+  BudgetItem,
+  BudgetItemPayload,
   ConnectionMode,
+  Deposit,
+  Expense,
   FinanceDataset,
+  JournalLine,
   NavPage,
   ReportId,
   SaveBankDetailPayload,
   SheetKey,
   SheetsApiConfig,
   ToastMessage,
+  Transfer,
+  UpdateDepositPayload,
+  UpdateExpensePayload,
+  UpdateJournalPayload,
+  UpdateTransferPayload,
 } from '../types/finance';
+import {
+  copyBudgetsFromPreviousMonth,
+  loadBudgets,
+  saveBudgets,
+  upsertBudgetItem,
+} from '../utils/budgeting';
+import { formatDateID } from '../utils/formatters';
+import {
+  loadTransactionOrderMap,
+  remapOrderKey,
+  resolveTransactionReorder,
+  saveTransactionOrderMap,
+  type OrderableRowRef,
+  type ReorderDropTarget,
+  type TransactionOrderMap,
+} from '../utils/transactionOrder';
 
 export type ActiveModal =
   | null
-  | { type: 'expense'; defaultAccount?: string }
-  | { type: 'deposit'; defaultAccount?: string; defaultFromAccount?: string }
-  | { type: 'transfer'; defaultFromAccount?: string; defaultToAccount?: string }
+  | { type: 'expense'; defaultAccount?: string; editing?: Expense }
+  | { type: 'deposit'; defaultAccount?: string; defaultFromAccount?: string; editing?: Deposit }
+  | { type: 'transfer'; defaultFromAccount?: string; defaultToAccount?: string; editing?: Transfer }
   | { type: 'bank-account'; editing?: BankDetail }
   | { type: 'reconcile'; accountName: string };
 
@@ -69,6 +95,9 @@ interface FinanceContextValue {
   activeReportId: ReportId | null;
   reportFocusAccount: string | null;
   pendingJournalDraft: JournalDraftPreset | null;
+  pendingJournalEdit: JournalLine[] | null;
+  txOrderMap: TransactionOrderMap;
+  budgets: BudgetItem[];
   activeModal: ActiveModal;
   aiChatOpen: boolean;
   toasts: ToastMessage[];
@@ -77,7 +106,9 @@ interface FinanceContextValue {
   openBankDetail: (accountName: string) => void;
   openReport: (reportId: ReportId | null, focusAccount?: string) => void;
   openNewJournal: (draft?: JournalDraftPreset) => void;
+  openEditJournal: (lines: JournalLine[]) => void;
   consumeJournalDraft: () => void;
+  consumeJournalEdit: () => void;
   setActiveModal: (modal: ActiveModal) => void;
   setAiChatOpen: (open: boolean) => void;
   addToast: (type: ToastMessage['type'], title: string, message?: string) => void;
@@ -90,15 +121,28 @@ interface FinanceContextValue {
   disconnectSheets: () => void;
   resetDemo: () => void;
   addExpense: (payload: AddExpensePayload) => Promise<boolean>;
+  updateExpense: (payload: UpdateExpensePayload) => Promise<boolean>;
   addDeposit: (payload: AddDepositPayload) => Promise<boolean>;
+  updateDeposit: (payload: UpdateDepositPayload) => Promise<boolean>;
   addTransfer: (payload: AddTransferPayload) => Promise<boolean>;
+  updateTransfer: (payload: UpdateTransferPayload) => Promise<boolean>;
   addJournal: (payload: AddJournalPayload) => Promise<boolean>;
+  updateJournal: (payload: UpdateJournalPayload) => Promise<boolean>;
+  reorderTransaction: (
+    visualRows: OrderableRowRef[],
+    sourceKey: string,
+    target: ReorderDropTarget,
+    sortDir: 'asc' | 'desc'
+  ) => Promise<boolean>;
   addAccount: (payload: AddAccountPayload) => Promise<boolean>;
   updateAccountStatus: (accountId: string, accountStatus: AccountStatus) => Promise<boolean>;
   saveBankDetail: (payload: SaveBankDetailPayload) => Promise<boolean>;
   saveOpeningBalances: (payloads: SaveBankDetailPayload[]) => Promise<boolean>;
   addReconciliation: (payload: AddReconciliationPayload) => Promise<boolean>;
   deleteTransactionRow: (sheetKey: SheetKey, rowIndex: number) => Promise<boolean>;
+  saveBudget: (payload: BudgetItemPayload) => void;
+  deleteBudget: (id: string) => void;
+  copyBudgetsFromMonth: (fromMonthKey: string, toMonthKey: string) => number;
 }
 
 const FinanceContext = createContext<FinanceContextValue | null>(null);
@@ -124,11 +168,19 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [activeReportId, setActiveReportId] = useState<ReportId | null>(null);
   const [reportFocusAccount, setReportFocusAccount] = useState<string | null>(null);
   const [pendingJournalDraft, setPendingJournalDraft] = useState<JournalDraftPreset | null>(null);
+  const [pendingJournalEdit, setPendingJournalEdit] = useState<JournalLine[] | null>(null);
+  const [txOrderMap, setTxOrderMap] = useState<TransactionOrderMap>(() => loadTransactionOrderMap());
+  const [budgets, setBudgets] = useState<BudgetItem[]>(() => loadBudgets());
 
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [aiChatOpen, setAiChatOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
+
+  const persistOrderMap = useCallback((nextMap: TransactionOrderMap) => {
+    setTxOrderMap(nextMap);
+    saveTransactionOrderMap(nextMap);
+  }, []);
 
   const addToast = useCallback(
     (type: ToastMessage['type'], title: string, message?: string) => {
@@ -278,6 +330,68 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [executeMutation]
   );
 
+  const updateExpense = useCallback(
+    async (payload: UpdateExpensePayload): Promise<boolean> => {
+      setIsSubmitting(true);
+      try {
+        if (isLiveConfigured(config)) {
+          await postActionToSheets(config, 'addExpense', {
+            expenseDate: payload.expenseDate,
+            paidThrough: payload.paidThrough,
+            vendor: payload.vendor,
+            reference: payload.reference,
+            items: [
+              {
+                expenseAccount: payload.expenseAccount,
+                expenseDescription: payload.expenseDescription,
+                expenseAmount: payload.expenseAmount,
+              },
+            ],
+          } satisfies AddExpensePayload);
+          await postActionToSheets(config, 'deleteRow', {
+            sheetKey: 'expenses',
+            rowIndex: payload.rowIndex,
+          });
+          const refreshed = await fetchAllDataFromSheets(config);
+          setDataset(refreshed);
+          const candidate = [...refreshed.expenses]
+            .filter(
+              (e) =>
+                e.expenseDate === payload.expenseDate &&
+                e.paidThrough === payload.paidThrough &&
+                e.expenseAccount === payload.expenseAccount &&
+                Number(e.expenseAmount) === Number(payload.expenseAmount)
+            )
+            .sort((a, b) => b.rowIndex - a.rowIndex)[0];
+          if (candidate) {
+            persistOrderMap(
+              remapOrderKey(
+                txOrderMap,
+                `exp-${payload.rowIndex}`,
+                `exp-${candidate.rowIndex}`,
+                payload.expenseDate
+              )
+            );
+          }
+        } else {
+          setDataset((prev) => applyLocalMutation(prev, 'updateExpense', payload));
+        }
+        addToast('success', 'Pengeluaran Diperbarui', 'Perubahan transaksi berhasil disimpan.');
+        return true;
+      } catch (err) {
+        addToast(
+          'error',
+          'Gagal Memperbarui Pengeluaran',
+          err instanceof Error ? err.message : 'Terjadi kesalahan saat memperbarui data.'
+        );
+        return false;
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [config, addToast, txOrderMap, persistOrderMap]
+  );
+
   const addDeposit = useCallback(
     (payload: AddDepositPayload) =>
       executeMutation(
@@ -287,6 +401,64 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         `Setoran ke ${payload.toAccount} berhasil disimpan.`
       ),
     [executeMutation]
+  );
+
+  const updateDeposit = useCallback(
+    async (payload: UpdateDepositPayload): Promise<boolean> => {
+      setIsSubmitting(true);
+      try {
+        if (isLiveConfigured(config)) {
+          await postActionToSheets(config, 'addDeposit', {
+            transactionDate: payload.transactionDate,
+            fromAccount: payload.fromAccount,
+            toAccount: payload.toAccount,
+            paymentMode: payload.paymentMode,
+            reference: payload.reference,
+            description: payload.description,
+            total: payload.total,
+          } satisfies AddDepositPayload);
+          await postActionToSheets(config, 'deleteRow', {
+            sheetKey: 'deposits',
+            rowIndex: payload.rowIndex,
+          });
+          const refreshed = await fetchAllDataFromSheets(config);
+          setDataset(refreshed);
+          const candidate = [...refreshed.deposits]
+            .filter(
+              (d) =>
+                d.transactionDate === payload.transactionDate &&
+                d.fromAccount === payload.fromAccount &&
+                d.toAccount === payload.toAccount &&
+                Number(d.total) === Number(payload.total)
+            )
+            .sort((a, b) => b.rowIndex - a.rowIndex)[0];
+          if (candidate) {
+            persistOrderMap(
+              remapOrderKey(
+                txOrderMap,
+                `dep-${payload.rowIndex}`,
+                `dep-${candidate.rowIndex}`,
+                payload.transactionDate
+              )
+            );
+          }
+        } else {
+          setDataset((prev) => applyLocalMutation(prev, 'updateDeposit', payload));
+        }
+        addToast('success', 'Setoran Diperbarui', 'Perubahan setoran berhasil disimpan.');
+        return true;
+      } catch (err) {
+        addToast(
+          'error',
+          'Gagal Memperbarui Setoran',
+          err instanceof Error ? err.message : 'Terjadi kesalahan saat memperbarui data.'
+        );
+        return false;
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [config, addToast, txOrderMap, persistOrderMap]
   );
 
   const addTransfer = useCallback(
@@ -300,6 +472,63 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     [executeMutation]
   );
 
+  const updateTransfer = useCallback(
+    async (payload: UpdateTransferPayload): Promise<boolean> => {
+      setIsSubmitting(true);
+      try {
+        if (isLiveConfigured(config)) {
+          await postActionToSheets(config, 'addTransfer', {
+            transactionDate: payload.transactionDate,
+            fromAccount: payload.fromAccount,
+            toAccount: payload.toAccount,
+            reference: payload.reference,
+            description: payload.description,
+            total: payload.total,
+          } satisfies AddTransferPayload);
+          await postActionToSheets(config, 'deleteRow', {
+            sheetKey: 'transfers',
+            rowIndex: payload.rowIndex,
+          });
+          const refreshed = await fetchAllDataFromSheets(config);
+          setDataset(refreshed);
+          const candidate = [...refreshed.transfers]
+            .filter(
+              (t) =>
+                t.transactionDate === payload.transactionDate &&
+                t.fromAccount === payload.fromAccount &&
+                t.toAccount === payload.toAccount &&
+                Number(t.total) === Number(payload.total)
+            )
+            .sort((a, b) => b.rowIndex - a.rowIndex)[0];
+          if (candidate) {
+            persistOrderMap(
+              remapOrderKey(
+                txOrderMap,
+                `tr-${payload.rowIndex}`,
+                `tr-${candidate.rowIndex}`,
+                payload.transactionDate
+              )
+            );
+          }
+        } else {
+          setDataset((prev) => applyLocalMutation(prev, 'updateTransfer', payload));
+        }
+        addToast('success', 'Transfer Dana Diperbarui', 'Perubahan transfer berhasil disimpan.');
+        return true;
+      } catch (err) {
+        addToast(
+          'error',
+          'Gagal Memperbarui Transfer',
+          err instanceof Error ? err.message : 'Terjadi kesalahan saat memperbarui data.'
+        );
+        return false;
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [config, addToast, txOrderMap, persistOrderMap]
+  );
+
   const addJournal = useCallback(
     (payload: AddJournalPayload) =>
       executeMutation(
@@ -309,6 +538,152 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         `Jurnal manual (${payload.lines.length} baris) berhasil dicatat.`
       ),
     [executeMutation]
+  );
+
+  const updateJournal = useCallback(
+    async (payload: UpdateJournalPayload): Promise<boolean> => {
+      setIsSubmitting(true);
+      try {
+        if (isLiveConfigured(config)) {
+          await postActionToSheets(config, 'addJournal', {
+            journalDate: payload.journalDate,
+            reversingDate: payload.reversingDate,
+            referenceNumber: payload.referenceNumber,
+            notes: payload.notes,
+            reportingMethod: payload.reportingMethod,
+            status: payload.status,
+            lines: payload.lines,
+          } satisfies AddJournalPayload);
+          await postActionToSheets(config, 'deleteRow', {
+            sheetKey: 'journals',
+            rowIndex: payload.oldRowIndices[0] ?? payload.journalNumber,
+          });
+          await syncData(config);
+        } else {
+          setDataset((prev) => applyLocalMutation(prev, 'updateJournal', payload));
+        }
+        addToast('success', 'Jurnal Diperbarui', `Jurnal #${payload.journalNumber} berhasil diperbarui.`);
+        return true;
+      } catch (err) {
+        addToast(
+          'error',
+          'Gagal Memperbarui Jurnal',
+          err instanceof Error ? err.message : 'Terjadi kesalahan saat memperbarui jurnal.'
+        );
+        return false;
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [config, syncData, addToast]
+  );
+
+  const reorderTransaction = useCallback(
+    async (
+      visualRows: OrderableRowRef[],
+      sourceKey: string,
+      target: ReorderDropTarget,
+      sortDir: 'asc' | 'desc'
+    ): Promise<boolean> => {
+      const res = resolveTransactionReorder(visualRows, sourceKey, target, sortDir, txOrderMap);
+      if (!res.moved) return false;
+
+      persistOrderMap(res.nextOrderMap);
+
+      if (!res.dateChanged) {
+        return true;
+      }
+
+      const targetDate = res.targetDate;
+      let ok = false;
+
+      if (sourceKey.startsWith('exp-')) {
+        const rowIndex = Number(sourceKey.slice(4));
+        const exp = dataset.expenses.find((e) => e.rowIndex === rowIndex);
+        if (exp) {
+          ok = await updateExpense({
+            rowIndex: exp.rowIndex,
+            expenseDate: targetDate,
+            paidThrough: exp.paidThrough,
+            vendor: exp.vendor,
+            reference: exp.reference,
+            expenseAccount: exp.expenseAccount,
+            expenseDescription: exp.expenseDescription,
+            expenseAmount: exp.expenseAmount,
+          });
+        }
+      } else if (sourceKey.startsWith('dep-')) {
+        const rowIndex = Number(sourceKey.slice(4));
+        const dep = dataset.deposits.find((d) => d.rowIndex === rowIndex);
+        if (dep) {
+          ok = await updateDeposit({
+            rowIndex: dep.rowIndex,
+            transactionDate: targetDate,
+            fromAccount: dep.fromAccount,
+            toAccount: dep.toAccount,
+            paymentMode: dep.paymentMode,
+            reference: dep.reference,
+            description: dep.description,
+            total: dep.total,
+          });
+        }
+      } else if (sourceKey.startsWith('tr-')) {
+        const rowIndex = Number(sourceKey.slice(3));
+        const tr = dataset.transfers.find((t) => t.rowIndex === rowIndex);
+        if (tr) {
+          ok = await updateTransfer({
+            rowIndex: tr.rowIndex,
+            transactionDate: targetDate,
+            fromAccount: tr.fromAccount,
+            toAccount: tr.toAccount,
+            reference: tr.reference,
+            description: tr.description,
+            total: tr.total,
+          });
+        }
+      } else if (sourceKey.startsWith('jrn-')) {
+        const journalId = sourceKey.slice(4);
+        const lines = dataset.journals.filter((j) => j.journalId === journalId);
+        if (lines.length > 0) {
+          const head = lines[0];
+          ok = await updateJournal({
+            journalId,
+            journalNumber: head.journalNumber,
+            oldRowIndices: lines.map((l) => l.rowIndex).filter((v): v is number => typeof v === 'number'),
+            journalDate: targetDate,
+            reversingDate: head.reversingDate,
+            referenceNumber: head.referenceNumber,
+            notes: head.notes,
+            reportingMethod: (head.reportingMethod as UpdateJournalPayload['reportingMethod']) || 'Akrual maupun Kas',
+            status: head.status,
+            lines: lines.map((l) => ({
+              accountName: l.accountName,
+              lineDescription: l.lineDescription,
+              debit: l.debit,
+              credit: l.credit,
+            })),
+          });
+        }
+      }
+
+      if (ok) {
+        addToast('info', 'Tanggal Transaksi Diubah', `Dipindahkan ke tanggal ${formatDateID(targetDate)}.`);
+      }
+      return ok;
+    },
+    [
+      txOrderMap,
+      persistOrderMap,
+      dataset.expenses,
+      dataset.deposits,
+      dataset.transfers,
+      dataset.journals,
+      updateExpense,
+      updateDeposit,
+      updateTransfer,
+      updateJournal,
+      addToast,
+    ]
   );
 
   const addAccount = useCallback(
@@ -423,13 +798,71 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const openNewJournal = useCallback((draft?: JournalDraftPreset) => {
+    setPendingJournalEdit(null);
     setPendingJournalDraft(draft ?? {});
+    setActivePage('journals');
+  }, []);
+
+  const openEditJournal = useCallback((lines: JournalLine[]) => {
+    setPendingJournalDraft(null);
+    setPendingJournalEdit(lines);
     setActivePage('journals');
   }, []);
 
   const consumeJournalDraft = useCallback(() => {
     setPendingJournalDraft(null);
   }, []);
+
+  const consumeJournalEdit = useCallback(() => {
+    setPendingJournalEdit(null);
+  }, []);
+
+  const saveBudget = useCallback(
+    (payload: BudgetItemPayload) => {
+      setBudgets((prev) => {
+        const next = upsertBudgetItem(prev, payload);
+        saveBudgets(next);
+        return next;
+      });
+      addToast(
+        'success',
+        payload.id ? 'Anggaran Diperbarui' : 'Anggaran Disimpan',
+        `Batas anggaran untuk "${payload.accountName}" berhasil disimpan.`
+      );
+    },
+    [addToast]
+  );
+
+  const deleteBudget = useCallback(
+    (id: string) => {
+      setBudgets((prev) => {
+        const next = prev.filter((b) => b.id !== id);
+        saveBudgets(next);
+        return next;
+      });
+      addToast('success', 'Anggaran Dihapus', 'Item anggaran berhasil dihapus.');
+    },
+    [addToast]
+  );
+
+  const copyBudgetsFromMonth = useCallback(
+    (fromMonthKey: string, toMonthKey: string): number => {
+      let copied = 0;
+      setBudgets((prev) => {
+        const res = copyBudgetsFromPreviousMonth(prev, fromMonthKey, toMonthKey);
+        copied = res.copiedCount;
+        saveBudgets(res.next);
+        return res.next;
+      });
+      if (copied > 0) {
+        addToast('success', 'Anggaran Disalin', `${copied} kategori anggaran berhasil disalin ke ${toMonthKey}.`);
+      } else {
+        addToast('info', 'Tidak Ada yang Disalin', 'Bulan sebelumnya kosong atau seluruh kategori sudah memiliki anggaran.');
+      }
+      return copied;
+    },
+    [addToast]
+  );
 
   const requestConfirm = useCallback((dialog: ConfirmDialogState) => {
     setConfirmDialog(dialog);
@@ -455,6 +888,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         activeReportId,
         reportFocusAccount,
         pendingJournalDraft,
+        pendingJournalEdit,
+        txOrderMap,
+        budgets,
         activeModal,
         aiChatOpen,
         toasts,
@@ -463,7 +899,9 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         openBankDetail,
         openReport,
         openNewJournal,
+        openEditJournal,
         consumeJournalDraft,
+        consumeJournalEdit,
         setActiveModal,
         setAiChatOpen,
         addToast,
@@ -476,15 +914,23 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         disconnectSheets,
         resetDemo,
         addExpense,
+        updateExpense,
         addDeposit,
+        updateDeposit,
         addTransfer,
+        updateTransfer,
         addJournal,
+        updateJournal,
+        reorderTransaction,
         addAccount,
         updateAccountStatus,
         saveBankDetail,
         saveOpeningBalances,
         addReconciliation,
         deleteTransactionRow,
+        saveBudget,
+        deleteBudget,
+        copyBudgetsFromMonth,
       }}
     >
       {children}
