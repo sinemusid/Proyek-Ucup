@@ -1,22 +1,27 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { handleAuthHttpRequest } from '../../api/_lib/authHttp.ts';
 import {
   FAST_FALLBACK_MODEL,
   PRIMARY_GEMINI_MODEL,
   handleAIChatPayload,
   parseJsonBody,
 } from '../../api/_lib/geminiChat.ts';
+import authHandler from '../../api/auth.ts';
 import chatHandler from '../../api/ai/chat.ts';
 import healthHandler from '../../api/health.ts';
 
 function createMockRes() {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string | string[]> = {};
   let statusCode = 200;
   let jsonBody: unknown = undefined;
   let ended = false;
 
   const res = {
-    setHeader(name: string, value: string) {
+    setHeader(name: string, value: string | string[]) {
       headers[name.toLowerCase()] = value;
     },
     status(code: number) {
@@ -149,3 +154,188 @@ test('Vercel /api/health handler returns 200 on GET and 405 on POST', () => {
   healthHandler({ method: 'POST' }, postMock.res);
   assert.equal(postMock.statusCode, 405);
 });
+
+function mergeCookieJar(jar: Map<string, string>, setCookieHeader: string | string[] | undefined): string {
+  const list = Array.isArray(setCookieHeader)
+    ? setCookieHeader
+    : typeof setCookieHeader === 'string'
+    ? [setCookieHeader]
+    : [];
+  for (const header of list) {
+    const firstPart = header.split(';')[0] ?? '';
+    const eqIdx = firstPart.indexOf('=');
+    if (eqIdx === -1) continue;
+    const name = firstPart.slice(0, eqIdx).trim();
+    const val = firstPart.slice(eqIdx + 1).trim();
+    if (!val || header.includes('Max-Age=0')) {
+      jar.delete(name);
+    } else {
+      jar.set(name, val);
+    }
+  }
+  return Array.from(jar.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
+}
+
+test('Vercel /api/auth handler supports register, multi-account switch, spreadsheet link, CSRF protection, and cold-start vault recovery', async () => {
+  const storePath1 = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fmt-vercel-a-')), 'accounts.json');
+  const storePath2 = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fmt-vercel-b-')), 'accounts.json');
+  const secret = 'vercel-test-secret-key-32-bytes-long!';
+  const jar = new Map<string, string>();
+  let cookieHeader = '';
+
+  // 1. Register first account via Vercel rewrite query (?__route=register)
+  const reg1Mock = createMockRes();
+  await handleAuthHttpRequest(
+    {
+      method: 'POST',
+      url: '/api/auth?__route=register',
+      query: { __route: 'register' },
+      headers: {},
+      body: { username: 'Ucup', password: 'Password123!' },
+    },
+    reg1Mock.res,
+    { storePath: storePath1, sessionSecret: secret }
+  );
+  assert.equal(reg1Mock.statusCode, 201);
+  const body1 = reg1Mock.jsonBody as { token: string; user: { id: string; username: string } };
+  assert.equal(body1.user.username, 'Ucup');
+  cookieHeader = mergeCookieJar(jar, reg1Mock.headers['set-cookie']);
+  assert.ok(jar.has('fmt_sessions'));
+  assert.ok(jar.has('fmt_acct_vault'));
+
+  // 2. Register second account while keeping first account signed in
+  const reg2Mock = createMockRes();
+  await handleAuthHttpRequest(
+    {
+      method: 'POST',
+      url: '/api/auth/register',
+      headers: { cookie: cookieHeader },
+      body: { username: 'TokoUcup', password: 'Password456!' },
+    },
+    reg2Mock.res,
+    { storePath: storePath1, sessionSecret: secret }
+  );
+  assert.equal(reg2Mock.statusCode, 201);
+  const body2 = reg2Mock.jsonBody as { token: string; user: { id: string; username: string } };
+  assert.equal(body2.user.username, 'TokoUcup');
+  cookieHeader = mergeCookieJar(jar, reg2Mock.headers['set-cookie']);
+
+  // 3. Simulate Vercel cold start with a completely empty /tmp storePath2 -> sessions MUST restore both accounts!
+  const restoreMock = createMockRes();
+  await handleAuthHttpRequest(
+    {
+      method: 'GET',
+      url: '/api/auth?__route=sessions',
+      query: { __route: 'sessions' },
+      headers: { cookie: cookieHeader },
+    },
+    restoreMock.res,
+    { storePath: storePath2, sessionSecret: secret }
+  );
+  assert.equal(restoreMock.statusCode, 200);
+  const restored = restoreMock.jsonBody as {
+    activeUserId: string;
+    sessions: Array<{ token: string; user: { id: string; username: string } }>;
+  };
+  assert.equal(restored.activeUserId, body2.user.id);
+  assert.equal(restored.sessions.length, 2);
+
+  // 4. CSRF check blocks cookie-mutating POST without X-Requested-With header
+  const csrfFailMock = createMockRes();
+  await handleAuthHttpRequest(
+    {
+      method: 'POST',
+      url: '/api/auth?__route=sessions/active',
+      query: { __route: 'sessions/active' },
+      headers: {
+        cookie: cookieHeader,
+        authorization: `Bearer ${body1.token}`,
+      },
+      body: {},
+    },
+    csrfFailMock.res,
+    { storePath: storePath2, sessionSecret: secret }
+  );
+  assert.equal(csrfFailMock.statusCode, 403);
+
+  // 5. Switch active account to Ucup (1-click) on cold-started storePath2
+  const switchMock = createMockRes();
+  await handleAuthHttpRequest(
+    {
+      method: 'POST',
+      url: '/api/auth?__route=sessions/active',
+      query: { __route: 'sessions/active' },
+      headers: {
+        cookie: cookieHeader,
+        authorization: `Bearer ${body1.token}`,
+        'x-requested-with': 'FMT-Web',
+        origin: 'https://ucupfinance05.vercel.app',
+        host: 'ucupfinance05.vercel.app',
+      },
+      body: {},
+    },
+    switchMock.res,
+    { storePath: storePath2, sessionSecret: secret }
+  );
+  assert.equal(switchMock.statusCode, 200);
+  cookieHeader = mergeCookieJar(jar, switchMock.headers['set-cookie']);
+
+  // 6. Link personal spreadsheet for Ucup
+  const sheetMock = createMockRes();
+  await handleAuthHttpRequest(
+    {
+      method: 'PUT',
+      url: '/api/auth?__route=spreadsheet',
+      query: { __route: 'spreadsheet' },
+      headers: {
+        cookie: cookieHeader,
+        authorization: `Bearer ${body1.token}`,
+      },
+      body: {
+        appsScriptUrl: 'https://script.google.com/macros/s/AKfycbUcup/exec',
+        apiToken: 'ucup-secret',
+        spreadsheetName: 'Keuangan Ucup',
+      },
+    },
+    sheetMock.res,
+    { storePath: storePath2, sessionSecret: secret }
+  );
+  assert.equal(sheetMock.statusCode, 200);
+  cookieHeader = mergeCookieJar(jar, sheetMock.headers['set-cookie']);
+
+  // 7. Unknown auth endpoint returns 404 JSON
+  const unknownMock = createMockRes();
+  await authHandler(
+    {
+      method: 'GET',
+      url: '/api/auth?__route=nonexistent',
+      query: { __route: 'nonexistent' },
+      headers: {},
+    },
+    unknownMock.res
+  );
+  assert.equal(unknownMock.statusCode, 404);
+
+  // 8. Logout all clears both cookies
+  const logoutAllMock = createMockRes();
+  await handleAuthHttpRequest(
+    {
+      method: 'POST',
+      url: '/api/auth?__route=logout',
+      query: { __route: 'logout' },
+      headers: {
+        cookie: cookieHeader,
+        'x-requested-with': 'FMT-Web',
+      },
+      body: { all: true },
+    },
+    logoutAllMock.res,
+    { storePath: storePath2, sessionSecret: secret }
+  );
+  assert.equal(logoutAllMock.statusCode, 200);
+  cookieHeader = mergeCookieJar(jar, logoutAllMock.headers['set-cookie']);
+  assert.equal(jar.size, 0);
+});
+

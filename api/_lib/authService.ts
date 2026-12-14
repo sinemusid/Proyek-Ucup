@@ -1,12 +1,15 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const DEFAULT_STORE_DIR = path.resolve(__dirname, '..', '..', 'data');
 const DEFAULT_STORE_PATH = path.join(DEFAULT_STORE_DIR, 'accounts.json');
+const TEMP_STORE_PATH = path.join(os.tmpdir(), 'fmt-auth-data', 'accounts.json');
 
 // Session signing key: read from process.env with a secure in-memory random fallback.
 const FALLBACK_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
@@ -72,9 +75,34 @@ function getSessionSecret(override?: string): string {
   return envSecret || FALLBACK_SESSION_SECRET;
 }
 
+let cachedDefaultStorePath: string | null = null;
+
+function isServerlessRuntime(): boolean {
+  return Boolean(
+    process.env.VERCEL ||
+      process.env.VERCEL_ENV ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.LAMBDA_TASK_ROOT
+  );
+}
+
 function getStorePath(override?: string): string {
   if (override) return path.resolve(override);
-  return DEFAULT_STORE_PATH;
+  if (cachedDefaultStorePath) return cachedDefaultStorePath;
+
+  if (isServerlessRuntime()) {
+    cachedDefaultStorePath = TEMP_STORE_PATH;
+    return cachedDefaultStorePath;
+  }
+
+  try {
+    fs.mkdirSync(DEFAULT_STORE_DIR, { recursive: true, mode: 0o700 });
+    fs.accessSync(DEFAULT_STORE_DIR, fs.constants.W_OK);
+    cachedDefaultStorePath = DEFAULT_STORE_PATH;
+  } catch {
+    cachedDefaultStorePath = TEMP_STORE_PATH;
+  }
+  return cachedDefaultStorePath;
 }
 
 function readStoreSync(storePath: string): AccountStoreSchema {
@@ -734,4 +762,209 @@ export function buildVaultSetCookieHeader(cookieValue: string | null): string {
     return `${MULTI_SESSION_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`;
   }
   return `${MULTI_SESSION_COOKIE_NAME}=${encodeURIComponent(cookieValue)}; Path=/; Max-Age=${TOKEN_TTL_SECONDS}; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+// ============================================================================
+// Encrypted Account Backup Vault Cookie (AES-256-GCM + Deflate)
+// Preserves the current browser's account records across Vercel cold starts
+// even when no external database env var is attached.
+// ============================================================================
+
+export const ACCOUNT_BACKUP_COOKIE_NAME = 'fmt_acct_vault';
+const KV_ACCOUNTS_KEY = 'fmt:accounts:v1';
+
+function deriveAccountVaultKey(secretOverride?: string): Buffer {
+  return crypto
+    .createHash('sha256')
+    .update(`acct-vault-v1:${getSessionSecret(secretOverride)}`)
+    .digest();
+}
+
+export function encryptAccountRecordsForCookie(
+  records: StoredUserRecord[],
+  secretOverride?: string
+): string {
+  const trimmed = records.slice(-MAX_STORED_SESSIONS);
+  const json = JSON.stringify({ v: 1, users: trimmed });
+  const compressed = zlib.deflateRawSync(Buffer.from(json, 'utf8'));
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', deriveAccountVaultKey(secretOverride), iv);
+  const ciphertext = Buffer.concat([cipher.update(compressed), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${toBase64Url(iv)}.${toBase64Url(tag)}.${toBase64Url(ciphertext)}`;
+}
+
+export function decryptAccountRecordsFromCookie(
+  rawCookieValue: string | null,
+  secretOverride?: string
+): StoredUserRecord[] {
+  if (!rawCookieValue || typeof rawCookieValue !== 'string') return [];
+  const parts = rawCookieValue.split('.');
+  if (parts.length !== 3) return [];
+  const [ivB64, tagB64, dataB64] = parts;
+  if (!ivB64 || !tagB64 || !dataB64) return [];
+
+  try {
+    const iv = fromBase64Url(ivB64);
+    const tag = fromBase64Url(tagB64);
+    const ciphertext = fromBase64Url(dataB64);
+    if (iv.length !== 12 || tag.length !== 16) return [];
+
+    const decipher = crypto.createDecipheriv(
+      'aes-256-gcm',
+      deriveAccountVaultKey(secretOverride),
+      iv
+    );
+    decipher.setAuthTag(tag);
+    const compressed = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const jsonStr = zlib.inflateRawSync(compressed).toString('utf8');
+    const parsed = JSON.parse(jsonStr) as { v?: number; users?: unknown[] };
+    if (!parsed || !Array.isArray(parsed.users)) return [];
+    return parsed.users.filter(
+      (u): u is StoredUserRecord =>
+        Boolean(
+          u &&
+            typeof u === 'object' &&
+            typeof (u as StoredUserRecord).id === 'string' &&
+            typeof (u as StoredUserRecord).username === 'string' &&
+            typeof (u as StoredUserRecord).passwordSalt === 'string' &&
+            typeof (u as StoredUserRecord).passwordHash === 'string'
+        )
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function hydrateStoreFromBackupCookie(
+  rawBackupCookie: string | null,
+  options: AuthServiceOptions = {}
+): void {
+  const backupRecords = decryptAccountRecordsFromCookie(rawBackupCookie, options.sessionSecret);
+  if (backupRecords.length === 0) return;
+
+  const storePath = getStorePath(options.storePath);
+  const store = readStoreSync(storePath);
+  const byId = new Map(store.users.map((u) => [u.id, u]));
+  let changed = false;
+
+  for (const rec of backupRecords) {
+    const existing = byId.get(rec.id);
+    if (!existing) {
+      byId.set(rec.id, rec);
+      changed = true;
+    } else if (rec.updatedAt && existing.updatedAt && rec.updatedAt > existing.updatedAt) {
+      byId.set(rec.id, rec);
+      changed = true;
+    }
+  }
+
+  if (changed) {
+    writeStoreAtomicSync(storePath, { version: 1, users: Array.from(byId.values()) });
+  }
+}
+
+export function getStoredRecordsForIds(
+  userIds: string[],
+  options: AuthServiceOptions = {}
+): StoredUserRecord[] {
+  if (userIds.length === 0) return [];
+  const storePath = getStorePath(options.storePath);
+  const store = readStoreSync(storePath);
+  const idSet = new Set(userIds);
+  return store.users.filter((u) => idSet.has(u.id)).slice(-MAX_STORED_SESSIONS);
+}
+
+export function extractUserIdsFromVaultCookie(
+  rawSessionVaultCookie: string | null,
+  secretOverride?: string
+): string[] {
+  const vault = verifyVaultCookie(rawSessionVaultCookie, secretOverride);
+  const ids: string[] = [];
+  for (const tok of vault.tokens) {
+    const claim = verifySessionToken(tok, secretOverride);
+    if (claim && !ids.includes(claim.sub)) {
+      ids.push(claim.sub);
+    }
+  }
+  return ids;
+}
+
+export function buildAccountBackupSetCookieHeader(cookieValue: string | null): string {
+  if (!cookieValue) {
+    return `${ACCOUNT_BACKUP_COOKIE_NAME}=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned`;
+  }
+  return `${ACCOUNT_BACKUP_COOKIE_NAME}=${encodeURIComponent(cookieValue)}; Path=/; Max-Age=${TOKEN_TTL_SECONDS}; HttpOnly; Secure; SameSite=None; Partitioned`;
+}
+
+// ============================================================================
+// Optional Upstash Redis / Vercel KV REST Sync (Zero Extra Dependencies)
+// ============================================================================
+
+function getKvRestConfig(): { url: string; token: string } | null {
+  const rawUrl = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').trim();
+  const rawToken = (
+    process.env.KV_REST_API_TOKEN ||
+    process.env.UPSTASH_REDIS_REST_TOKEN ||
+    ''
+  ).trim();
+  if (!rawUrl || !rawToken) return null;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' || isPrivateOrLocalHostname(parsed.hostname)) {
+      return null;
+    }
+    return { url: parsed.toString().replace(/\/+$/, ''), token: rawToken };
+  } catch {
+    return null;
+  }
+}
+
+export async function syncStoreFromKvIfConfigured(options: AuthServiceOptions = {}): Promise<void> {
+  const kv = getKvRestConfig();
+  if (!kv) return;
+  try {
+    const res = await fetch(`${kv.url}/get/${encodeURIComponent(KV_ACCOUNTS_KEY)}`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${kv.token}` },
+    });
+    if (!res.ok) return;
+    const payload = (await res.json()) as { result?: string | null };
+    if (!payload.result || typeof payload.result !== 'string') return;
+    const parsed = JSON.parse(payload.result) as Partial<AccountStoreSchema>;
+    if (!parsed || !Array.isArray(parsed.users)) return;
+
+    const storePath = getStorePath(options.storePath);
+    const local = readStoreSync(storePath);
+    const byId = new Map(local.users.map((u) => [u.id, u]));
+    for (const remoteUser of parsed.users) {
+      if (!remoteUser || typeof remoteUser.id !== 'string') continue;
+      const existing = byId.get(remoteUser.id);
+      if (!existing || (remoteUser.updatedAt && remoteUser.updatedAt > existing.updatedAt)) {
+        byId.set(remoteUser.id, remoteUser);
+      }
+    }
+    writeStoreAtomicSync(storePath, { version: 1, users: Array.from(byId.values()) });
+  } catch {
+    // Non-fatal: continue with local/tmp store
+  }
+}
+
+export async function persistStoreToKvIfConfigured(options: AuthServiceOptions = {}): Promise<void> {
+  const kv = getKvRestConfig();
+  if (!kv) return;
+  try {
+    const storePath = getStorePath(options.storePath);
+    const store = readStoreSync(storePath);
+    await fetch(`${kv.url}/set/${encodeURIComponent(KV_ACCOUNTS_KEY)}`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${kv.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(JSON.stringify(store)),
+    });
+  } catch {
+    // Non-fatal
+  }
 }
