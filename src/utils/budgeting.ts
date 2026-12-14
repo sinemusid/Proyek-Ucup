@@ -1,7 +1,11 @@
 import type { Account, BudgetItem, BudgetItemPayload, FinanceDataset } from '../types/finance';
 import { isCogsType, isExpenseType } from './accounting';
 
-export const BUDGETS_STORAGE_KEY = 'ucup_finance_budgets_v1';
+export const BUDGETS_STORAGE_KEY = 'fmt_budgets_v1';
+
+function getBudgetStorageKey(scopeKey?: string): string {
+  return scopeKey ? `${BUDGETS_STORAGE_KEY}:${scopeKey}` : BUDGETS_STORAGE_KEY;
+}
 
 export type BudgetStatus = 'aman' | 'mendekati' | 'melebihi';
 
@@ -43,10 +47,10 @@ export interface BudgetMonthSummary {
   };
 }
 
-export function loadBudgets(): BudgetItem[] {
+export function loadBudgets(scopeKey?: string): BudgetItem[] {
   try {
     if (typeof localStorage === 'undefined') return [];
-    const raw = localStorage.getItem(BUDGETS_STORAGE_KEY);
+    const raw = localStorage.getItem(getBudgetStorageKey(scopeKey));
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -67,10 +71,10 @@ export function loadBudgets(): BudgetItem[] {
   }
 }
 
-export function saveBudgets(items: BudgetItem[]): void {
+export function saveBudgets(items: BudgetItem[], scopeKey?: string): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(BUDGETS_STORAGE_KEY, JSON.stringify(items));
+    localStorage.setItem(getBudgetStorageKey(scopeKey), JSON.stringify(items));
   } catch {
     // Ignore storage errors
   }

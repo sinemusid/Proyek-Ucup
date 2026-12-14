@@ -1,6 +1,10 @@
 import { formatDateID, parseISODate } from './formatters';
 
-export const TX_ORDER_STORAGE_KEY = 'ucup_finance_tx_order_v1';
+export const TX_ORDER_STORAGE_KEY = 'fmt_tx_order_v1';
+
+function getTxOrderStorageKey(scopeKey?: string): string {
+  return scopeKey ? `${TX_ORDER_STORAGE_KEY}:${scopeKey}` : TX_ORDER_STORAGE_KEY;
+}
 
 /**
  * Maps YYYY-MM-DD -> ordered array of canonical transaction orderKeys in CHRONOLOGICAL (asc) order.
@@ -18,10 +22,10 @@ export function formatDateDividerLabel(isoDate: string): string {
   return dayName ? `${dayName}, ${formatDateID(isoDate)}` : formatDateID(isoDate);
 }
 
-export function loadTransactionOrderMap(): TransactionOrderMap {
+export function loadTransactionOrderMap(scopeKey?: string): TransactionOrderMap {
   try {
     if (typeof localStorage === 'undefined') return {};
-    const raw = localStorage.getItem(TX_ORDER_STORAGE_KEY);
+    const raw = localStorage.getItem(getTxOrderStorageKey(scopeKey));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
@@ -37,10 +41,10 @@ export function loadTransactionOrderMap(): TransactionOrderMap {
   }
 }
 
-export function saveTransactionOrderMap(map: TransactionOrderMap): void {
+export function saveTransactionOrderMap(map: TransactionOrderMap, scopeKey?: string): void {
   try {
     if (typeof localStorage === 'undefined') return;
-    localStorage.setItem(TX_ORDER_STORAGE_KEY, JSON.stringify(map));
+    localStorage.setItem(getTxOrderStorageKey(scopeKey), JSON.stringify(map));
   } catch {
     // Ignore storage quota errors
   }

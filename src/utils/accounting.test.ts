@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDemoDataset } from '../data/demoData';
+import { createDemoDataset } from './testFixtures';
 import {
   calculateArApSummary,
   calculateBalanceSheet,
@@ -179,7 +179,7 @@ test('AR/AP Summary and General Ledger match for Piutang - Arif and Utang - Ibu'
   assert.equal(glIbu.closingBalance, 1500000);
 });
 
-test('sheetsApi defaults to permanent Apps Script URL and token when localStorage is empty and supports overrides', async () => {
+test('sheetsApi enforces HTTPS for live config and isolates local demo datasets per account scope', async () => {
   const store = new Map<string, string>();
   const fakeStorage = {
     getItem: (k: string) => store.get(k) ?? null,
@@ -203,34 +203,45 @@ test('sheetsApi defaults to permanent Apps Script URL and token when localStorag
 
   const api = await import('../services/sheetsApi');
 
-  // 1. Empty localStorage automatically returns permanent default config
-  const initial = api.loadSheetsConfig();
-  assert.equal(initial.appsScriptUrl, api.DEFAULT_APPS_SCRIPT_URL);
-  assert.equal(initial.apiToken, api.DEFAULT_API_TOKEN);
-  assert.equal(api.isLiveConfigured(initial), true);
-  assert.equal(api.isUsingDefaultConfig(initial), true);
+  assert.equal(api.isLiveConfigured(api.EMPTY_SHEETS_CONFIG), false);
+  assert.equal(
+    api.isLiveConfigured({
+      appsScriptUrl: 'http://script.google.com/macros/s/INSECURE/exec',
+      apiToken: 'tok',
+    }),
+    false
+  );
+  assert.equal(
+    api.isLiveConfigured({
+      appsScriptUrl: 'https://script.google.com/macros/s/CUSTOM_URL/exec',
+      apiToken: 'custom-secret',
+    }),
+    true
+  );
 
-  // 2. Saving custom URL & token overrides default
-  api.saveSheetsConfig({
-    appsScriptUrl: 'https://script.google.com/macros/s/CUSTOM_URL/exec',
-    apiToken: 'custom-secret',
-  });
-  const custom = api.loadSheetsConfig();
-  assert.equal(custom.appsScriptUrl, 'https://script.google.com/macros/s/CUSTOM_URL/exec');
-  assert.equal(custom.apiToken, 'custom-secret');
-  assert.equal(api.isUsingDefaultConfig(custom), false);
+  // Scoped local datasets do not leak between users
+  const userAData = api.loadLocalDemoData('usr_a');
+  const userAMutated = api.applyLocalMutation(
+    userAData,
+    'addDeposit',
+    {
+      transactionDate: '2026-11-26',
+      fromAccount: 'Gaji.',
+      toAccount: 'BSI - Pribadi',
+      paymentMode: 'Transfer Bank',
+      reference: 'ONLY-A',
+      description: 'Transaksi khusus akun A',
+      total: 999000,
+    },
+    'usr_a'
+  );
+  assert.ok(userAMutated.deposits.some((d) => d.reference === 'ONLY-A'));
 
-  // 3. Explicit disconnect switches to local mode until restored
-  api.setExplicitLocalConfig();
-  const disconnected = api.loadSheetsConfig();
-  assert.equal(disconnected.appsScriptUrl, '');
-  assert.equal(api.isLiveConfigured(disconnected), false);
-
-  // 4. Clearing config restores permanent default immediately
-  api.clearSheetsConfig();
-  const restored = api.loadSheetsConfig();
-  assert.equal(restored.appsScriptUrl, api.DEFAULT_APPS_SCRIPT_URL);
-  assert.equal(restored.apiToken, api.DEFAULT_API_TOKEN);
+  const userBData = api.loadLocalDemoData('usr_b');
+  assert.equal(
+    userBData.deposits.some((d) => d.reference === 'ONLY-A'),
+    false
+  );
 });
 
 test('filterOpeningBalanceJournals extracts JRN-OPENING and Saldo Awal entries and totals Debit/Credit accurately', async () => {

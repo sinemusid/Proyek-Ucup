@@ -173,7 +173,7 @@ export function ChartOfAccountsView() {
         <div>
           <h1 className="text-xl font-semibold text-slate-900 tracking-tight">Bagan Akun</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Struktur akun hierarkis (induk dan sub-akun) untuk pencatatan akuntansi Ucup Finance.
+            Struktur akun hierarkis (induk dan sub-akun) untuk pencatatan akuntansi Financial Manager Tools.
           </p>
         </div>
 

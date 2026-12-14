@@ -1,3 +1,4 @@
+import { getAuthToken } from './authApi';
 import type { AIAccountContext, RawAITransaction } from '../utils/aiTransaction';
 
 export interface AIChatHistoryTurn {
@@ -17,9 +18,15 @@ export async function sendAIChatMessage(params: {
   history: AIChatHistoryTurn[];
   context: AIAccountContext;
 }): Promise<AIChatApiResponse> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const token = getAuthToken();
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const res = await fetch('/api/ai/chat', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(params),
   });
 

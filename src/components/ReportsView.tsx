@@ -30,7 +30,7 @@ import {
 import { downloadCSV, formatDateID, formatDateLongID, formatIDR } from '../utils/formatters';
 import { formatDateDividerLabel, groupByDateSections } from '../utils/transactionOrder';
 
-const FAVORITES_KEY = 'ucup_finance_favorite_reports';
+const FAVORITES_KEY = 'fmt_favorite_reports';
 
 interface ReportMeta {
   id: ReportId;
@@ -792,7 +792,7 @@ export function ReportsView() {
       <article className="print-container rounded-lg border border-slate-200 bg-white p-6 sm:p-8">
         {/* Report Document Header */}
         <div className="text-center border-b border-slate-200 pb-5 mb-6">
-          <p className="text-xs font-semibold text-slate-500">Ucup Finance</p>
+          <p className="text-xs font-semibold text-slate-500">Financial Manager Tools</p>
           <h2 className="text-xl font-bold text-slate-900 mt-1">{currentMeta.name}</h2>
           <p className="text-xs text-slate-500 mt-1">
             {activeReportId === 'balance-sheet' || activeReportId === 'ar-ap-summary'

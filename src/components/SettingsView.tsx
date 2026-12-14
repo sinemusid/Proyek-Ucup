@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowLeftRight,
   BookOpen,
   Building2,
   Check,
@@ -8,21 +9,37 @@ import {
   Cloud,
   CloudOff,
   Copy,
+  Download,
+  Eye,
+  EyeOff,
+  FileCode2,
   FileSpreadsheet,
+  KeyRound,
+  LogOut,
   Plus,
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
   Unplug,
+  User,
+  UserPlus,
+  Users,
   Wallet,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useFinance } from '../context/FinanceContext';
-import { APPS_SCRIPT_TEMPLATE, isUsingDefaultConfig } from '../services/sheetsApi';
+import { APPS_SCRIPT_TEMPLATE } from '../services/sheetsApi';
 import type { BankDetail, SaveBankDetailPayload } from '../types/finance';
 import { filterOpeningBalanceJournals } from '../utils/accounting';
 import { formatDateID, formatIDR, getTodayISO, translateAccountType } from '../utils/formatters';
+import {
+  downloadAppsScriptCodeFile,
+  downloadSpreadsheetTemplateXlsx,
+  type TemplateMode,
+} from '../utils/spreadsheetTemplate';
 
-type SettingsTab = 'integration' | 'opening-balances';
+type SettingsTab = 'integration' | 'opening-balances' | 'account';
 
 interface OpeningDraftRow {
   openingBalanceDate: string;
@@ -35,6 +52,15 @@ function getBankKey(bank: BankDetail): string {
 
 export function SettingsView() {
   const {
+    user,
+    sessions,
+    switchAccount,
+    logout,
+    logoutAll,
+    changePassword,
+    setAddAccountModalOpen,
+  } = useAuth();
+  const {
     dataset,
     config,
     connectionMode,
@@ -42,29 +68,40 @@ export function SettingsView() {
     isSubmitting,
     lastSyncedAt,
     updateConfig,
-    restoreDefaultConfig,
     syncData,
     disconnectSheets,
     resetDemo,
     saveOpeningBalances,
     openNewJournal,
     requestConfirm,
+    addToast,
   } = useFinance();
 
   const [activeTab, setActiveTab] = useState<SettingsTab>('integration');
 
   // Google Sheets Integration Form State
+  const [spreadsheetName, setSpreadsheetName] = useState(config.spreadsheetName ?? '');
   const [appsScriptUrl, setAppsScriptUrl] = useState(config.appsScriptUrl);
   const [apiToken, setApiToken] = useState(config.apiToken);
+  const [showApiToken, setShowApiToken] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [savingConfig, setSavingConfig] = useState(false);
+
+  // Account Password Form State
+  const [currentPassword, setCurrentPassword] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
+  const [passwordBusy, setPasswordBusy] = useState(false);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
 
   // Opening Balances Editable State
   const [openingDrafts, setOpeningDrafts] = useState<Record<string, OpeningDraftRow>>({});
 
   useEffect(() => {
+    setSpreadsheetName(config.spreadsheetName ?? '');
     setAppsScriptUrl(config.appsScriptUrl);
     setApiToken(config.apiToken);
-  }, [config.appsScriptUrl, config.apiToken]);
+  }, [config.appsScriptUrl, config.apiToken, config.spreadsheetName]);
 
   useEffect(() => {
     const next: Record<string, OpeningDraftRow> = {};
@@ -76,8 +113,6 @@ export function SettingsView() {
     }
     setOpeningDrafts(next);
   }, [dataset.bankDetails]);
-
-  const usingDefault = isUsingDefaultConfig(config);
 
   const openingJournalSummary = useMemo(
     () => filterOpeningBalanceJournals(dataset.journals),
@@ -91,8 +126,10 @@ export function SettingsView() {
     for (const bank of dataset.bankDetails) {
       const key = getBankKey(bank);
       const draft = openingDrafts[key];
-      const draftAmount = draft !== undefined ? Number(draft.openingBalance) || 0 : Number(bank.openingBalance) || 0;
-      const draftDate = draft !== undefined ? draft.openingBalanceDate : bank.openingBalanceDate?.slice(0, 10) || '';
+      const draftAmount =
+        draft !== undefined ? Number(draft.openingBalance) || 0 : Number(bank.openingBalance) || 0;
+      const draftDate =
+        draft !== undefined ? draft.openingBalanceDate : bank.openingBalanceDate?.slice(0, 10) || '';
       totalBankAndCash += draftAmount;
 
       const origAmount = Number(bank.openingBalance) || 0;
@@ -150,7 +187,41 @@ export function SettingsView() {
 
   const handleSaveConfig = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateConfig({ appsScriptUrl, apiToken });
+    setSavingConfig(true);
+    try {
+      await updateConfig({ appsScriptUrl, apiToken, spreadsheetName });
+    } finally {
+      setSavingConfig(false);
+    }
+  };
+
+  const handleDisconnect = async () => {
+    const ok = await disconnectSheets();
+    if (ok) {
+      setSpreadsheetName('');
+      setAppsScriptUrl('');
+      setApiToken('');
+    }
+  };
+
+  const handleDownloadTemplate = (mode: TemplateMode) => {
+    downloadSpreadsheetTemplateXlsx(mode);
+    addToast(
+      'success',
+      'Template Spreadsheet Diunduh',
+      mode === 'sample'
+        ? 'File Template_Financial_Manager_Tools_Contoh.xlsx berhasil diunduh.'
+        : 'File Template_Financial_Manager_Tools_Siap_Pakai.xlsx berhasil diunduh.'
+    );
+  };
+
+  const handleDownloadScript = () => {
+    downloadAppsScriptCodeFile(APPS_SCRIPT_TEMPLATE);
+    addToast(
+      'success',
+      'Skrip Apps Script Diunduh',
+      'File Code_Financial_Manager_Tools.gs siap ditempel ke Google Apps Script.'
+    );
   };
 
   const handleCopyTemplate = async () => {
@@ -163,12 +234,39 @@ export function SettingsView() {
     }
   };
 
+  const handleChangePassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPasswordError(null);
+    if (newPassword.length < 6) {
+      setPasswordError('Kata sandi baru minimal 6 karakter.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setPasswordError('Konfirmasi kata sandi baru tidak cocok.');
+      return;
+    }
+
+    setPasswordBusy(true);
+    try {
+      const msg = await changePassword(currentPassword, newPassword);
+      setCurrentPassword('');
+      setNewPassword('');
+      setConfirmNewPassword('');
+      addToast('success', 'Kata Sandi Diperbarui', msg);
+    } catch (err) {
+      setPasswordError(err instanceof Error ? err.message : 'Gagal memperbarui kata sandi.');
+    } finally {
+      setPasswordBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
       <div>
         <h1 className="text-xl font-semibold text-slate-900 tracking-tight">Pengaturan</h1>
         <p className="text-sm text-slate-500 mt-0.5">
-          Kelola koneksi Google Sheets dan atur saldo awal pembukuan Ucup Finance.
+          Kelola tautan Google Sheets pribadi, unduh template spreadsheet, saldo awal, dan akun{' '}
+          <span className="font-medium text-slate-700">{user?.username}</span>.
         </p>
       </div>
 
@@ -190,7 +288,7 @@ export function SettingsView() {
           }`}
         >
           <Cloud className="h-4 w-4" />
-          <span>Integrasi Google Sheets</span>
+          <span>Integrasi Google Sheets & Template</span>
         </button>
 
         <button
@@ -205,17 +303,32 @@ export function SettingsView() {
           }`}
         >
           <Wallet className="h-4 w-4" />
-          <span>Saldo Awal (Opening Balances)</span>
+          <span>Saldo Awal</span>
           {openingStats.dirtyCount > 0 && (
             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
               {openingStats.dirtyCount}
             </span>
           )}
         </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'account'}
+          onClick={() => setActiveTab('account')}
+          className={`inline-flex items-center gap-2 px-4 py-2.5 text-sm font-medium border-b-2 transition-colors -mb-px ${
+            activeTab === 'account'
+              ? 'border-[#2F80ED] text-[#2F80ED]'
+              : 'border-transparent text-slate-600 hover:text-slate-900 hover:border-slate-300'
+          }`}
+        >
+          <User className="h-4 w-4" />
+          <span>Akun & Keamanan</span>
+        </button>
       </div>
 
       {/* =====================================================================
-       * TAB 1: INTEGRASI GOOGLE SHEETS
+       * TAB 1: INTEGRASI GOOGLE SHEETS & TEMPLATE
        * ==================================================================== */}
       {activeTab === 'integration' && (
         <div className="space-y-6">
@@ -245,25 +358,27 @@ export function SettingsView() {
               </div>
               <div>
                 <p className="text-sm font-semibold text-slate-900">
-                  Status Koneksi:{' '}
+                  Status Koneksi ({user?.username}):{' '}
                   {connectionMode === 'connected'
-                    ? 'Terhubung ke Google Sheets'
+                    ? config.spreadsheetName
+                      ? `Terhubung — ${config.spreadsheetName}`
+                      : 'Terhubung ke Google Sheets'
                     : connectionMode === 'connecting'
                     ? 'Menghubungkan ke Google Sheets...'
                     : connectionMode === 'error'
                     ? 'Gagal Terhubung ke Google Sheets'
-                    : 'Mode Lokal (Demo)'}
+                    : 'Mode Lokal (Belum Menautkan Spreadsheet)'}
                 </p>
                 <p className="text-xs text-slate-500 mt-0.5">
                   {connectionMode === 'connected'
-                    ? `Data langsung disinkronkan dua arah dengan spreadsheet Anda${
-                        usingDefault ? ' (konfigurasi default)' : ' (konfigurasi kustom)'
-                      }.${lastSyncedAt ? ` Terakhir sinkronisasi: ${lastSyncedAt}.` : ''}`
+                    ? `Data langsung disinkronkan dua arah dengan spreadsheet milik akun ${user?.username}.${
+                        lastSyncedAt ? ` Terakhir sinkronisasi: ${lastSyncedAt}.` : ''
+                      }`
                     : connectionMode === 'connecting'
-                    ? 'Sedang mengambil data live dari endpoint Google Apps Script...'
+                    ? 'Sedang mengambil data live dari endpoint Google Apps Script Anda...'
                     : connectionMode === 'error'
                     ? 'Tidak dapat terhubung ke endpoint Google Apps Script. Periksa URL/Token lalu klik Sinkronkan Ulang.'
-                    : 'Aplikasi berjalan di Mode Lokal menggunakan data contoh di browser. Klik Pulihkan Default untuk kembali ke Google Sheets.'}
+                    : 'Akun Anda saat ini menggunakan data lokal di browser. Unduh template di bawah lalu tautkan Google Sheets pribadi Anda.'}
                 </p>
               </div>
             </div>
@@ -279,13 +394,129 @@ export function SettingsView() {
             </button>
           </section>
 
+          {/* Downloadable Spreadsheet Template Card */}
+          <section className="rounded-lg border border-sky-200 bg-sky-50/50 p-5 sm:p-6 space-y-4">
+            <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-[#2F80ED] text-white shrink-0">
+                  <FileSpreadsheet className="h-5 w-5" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Unduh Template Spreadsheet Financial Manager Tools (.xlsx)
+                  </h2>
+                  <p className="text-xs text-slate-600 mt-1 max-w-2xl leading-relaxed">
+                    File Excel ini sudah dilengkapi 7 tab struktur pembukuan (
+                    <span className="font-mono text-[11px]">Bagan_Akun</span>,{' '}
+                    <span className="font-mono text-[11px]">Detail_Rekening</span>,{' '}
+                    <span className="font-mono text-[11px]">Setoran</span>,{' '}
+                    <span className="font-mono text-[11px]">Pengeluaran</span>,{' '}
+                    <span className="font-mono text-[11px]">Transfer_Dana</span>,{' '}
+                    <span className="font-mono text-[11px]">Jurnal_Manual</span>,{' '}
+                    <span className="font-mono text-[11px]">Rekonsiliasi_Bank</span>) plus tab{' '}
+                    <span className="font-mono text-[11px]">Panduan_Setup</span>. Tinggal unggah ke
+                    Google Drive dan simpan sebagai Google Sheets.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={() => handleDownloadTemplate('starter')}
+                className="inline-flex items-center gap-2 rounded-md bg-[#2F80ED] px-4 py-2 text-xs font-semibold text-white hover:bg-[#1D6FD8] transition-colors"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>Unduh Template Siap Pakai (.xlsx)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleDownloadTemplate('sample')}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <Download className="h-3.5 w-3.5 text-emerald-600" />
+                <span>Unduh Template Dengan Data Contoh (.xlsx)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadScript}
+                className="inline-flex items-center gap-2 rounded-md border border-slate-300 bg-white px-3.5 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <FileCode2 className="h-3.5 w-3.5 text-[#2F80ED]" />
+                <span>Unduh Code.gs (Apps Script)</span>
+              </button>
+            </div>
+
+            <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
+              {[
+                {
+                  step: '1',
+                  title: 'Unduh & Unggah',
+                  desc: 'Unduh template .xlsx lalu unggah ke Google Drive dan buka dengan Google Sheets (File → Simpan sebagai Google Spreadsheet).',
+                },
+                {
+                  step: '2',
+                  title: 'Pasang Apps Script',
+                  desc: 'Buka Ekstensi → Apps Script, tempel kode Code.gs di bawah, lalu ubah API_TOKEN dengan token rahasia Anda.',
+                },
+                {
+                  step: '3',
+                  title: 'Deploy Web App',
+                  desc: 'Klik Terapkan → Deployment baru → Aplikasi Web (Jalankan sebagai: Saya, Akses: Siapa saja) dan salin URL /exec.',
+                },
+                {
+                  step: '4',
+                  title: 'Tautkan ke Akun',
+                  desc: 'Tempel URL Web App & API Token pada formulir di bawah, lalu klik Simpan & Sinkronkan.',
+                },
+              ].map((item) => (
+                <li
+                  key={item.step}
+                  className="rounded-md border border-sky-200/80 bg-white p-3 space-y-1"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-5 w-5 items-center justify-center rounded bg-sky-100 text-[11px] font-bold text-[#2F80ED]">
+                      {item.step}
+                    </span>
+                    <span className="text-xs font-semibold text-slate-900">{item.title}</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 leading-relaxed">{item.desc}</p>
+                </li>
+              ))}
+            </ol>
+          </section>
+
           {/* Apps Script Configuration Form */}
           <section className="rounded-lg border border-slate-200 bg-white p-5 sm:p-6">
-            <h2 className="text-sm font-semibold text-slate-900 mb-4">
-              Konfigurasi Web App URL & Token API
-            </h2>
+            <div className="mb-4">
+              <h2 className="text-sm font-semibold text-slate-900">
+                Tautkan Google Sheets untuk Akun &ldquo;{user?.username}&rdquo;
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Konfigurasi ini tersimpan khusus untuk akun Anda di server, sehingga tidak bercampur
+                dengan akun pengguna lain.
+              </p>
+            </div>
 
             <form onSubmit={handleSaveConfig} className="space-y-4">
+              <div className="min-w-0">
+                <label htmlFor="cfg-name" className="block text-xs font-medium text-slate-700 mb-1">
+                  Label / Nama Spreadsheet (Opsional)
+                </label>
+                <input
+                  id="cfg-name"
+                  type="text"
+                  maxLength={100}
+                  placeholder="Contoh: Pembukuan Pribadi 2026 atau Keuangan Toko"
+                  value={spreadsheetName}
+                  onChange={(e) => setSpreadsheetName(e.target.value)}
+                  className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 px-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
+                />
+              </div>
+
               <div className="min-w-0">
                 <label htmlFor="cfg-url" className="block text-xs font-medium text-slate-700 mb-1">
                   Google Apps Script Web App URL (`APPS_SCRIPT_URL`)
@@ -299,7 +530,7 @@ export function SettingsView() {
                   className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 px-3 font-mono text-xs text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
                 />
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Secara bawaan terhubung ke endpoint Google Apps Script Ucup Finance. Ubah URL di sini bila diperlukan, atau kosongkan untuk beralih ke Mode Lokal.
+                  Wajib menggunakan HTTPS. Kosongkan kolom ini lalu simpan jika ingin beralih ke Mode Lokal.
                 </p>
               </div>
 
@@ -307,45 +538,40 @@ export function SettingsView() {
                 <label htmlFor="cfg-token" className="block text-xs font-medium text-slate-700 mb-1">
                   Token API (`API_TOKEN`)
                 </label>
-                <input
-                  id="cfg-token"
-                  type="password"
-                  placeholder="Masukkan token keamanan Apps Script Anda..."
-                  value={apiToken}
-                  onChange={(e) => setApiToken(e.target.value)}
-                  className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 px-3 font-mono text-xs text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
-                />
+                <div className="relative">
+                  <input
+                    id="cfg-token"
+                    type={showApiToken ? 'text' : 'password'}
+                    placeholder="Masukkan token keamanan yang sama dengan Code.gs Anda..."
+                    value={apiToken}
+                    onChange={(e) => setApiToken(e.target.value)}
+                    className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 pl-3 pr-10 font-mono text-xs text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowApiToken((v) => !v)}
+                    aria-label={showApiToken ? 'Sembunyikan token' : 'Tampilkan token'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-slate-400 hover:text-slate-600"
+                  >
+                    {showApiToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Perubahan konfigurasi disimpan di browser (`localStorage`) dan dikirim pada setiap permintaan GET & POST (`text/plain`).
+                  Dikirim pada setiap permintaan sinkronisasi GET & POST (`text/plain`) ke Web App Google Sheets Anda.
                 </p>
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
                 <div className="flex flex-wrap items-center gap-2">
-                  {!usingDefault && (
-                    <button
-                      type="button"
-                      onClick={() => void restoreDefaultConfig()}
-                      disabled={isSyncing}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs font-medium text-[#2F80ED] hover:bg-sky-100 disabled:opacity-60"
-                    >
-                      <Cloud className="h-3.5 w-3.5" />
-                      Pulihkan Konfigurasi Default
-                    </button>
-                  )}
-
                   {config.appsScriptUrl && (
                     <button
                       type="button"
-                      onClick={() => {
-                        disconnectSheets();
-                        setAppsScriptUrl('');
-                        setApiToken('');
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-3.5 py-2 text-xs font-medium text-red-600 hover:bg-red-50"
+                      onClick={() => void handleDisconnect()}
+                      disabled={savingConfig || isSyncing}
+                      className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-3.5 py-2 text-xs font-medium text-red-600 hover:bg-red-50 disabled:opacity-60"
                     >
                       <Unplug className="h-3.5 w-3.5" />
-                      Putuskan Koneksi
+                      Putuskan Tautan
                     </button>
                   )}
 
@@ -356,7 +582,7 @@ export function SettingsView() {
                         requestConfirm({
                           title: 'Reset Data Demo Lokal?',
                           description:
-                            'Seluruh transaksi lokal yang Anda ubah pada Mode Lokal akan dikembalikan ke data contoh awal (BSI - Pribadi, BRI, Dana, Cash, dll).',
+                            'Seluruh transaksi lokal yang Anda ubah pada Mode Lokal untuk akun ini akan dikembalikan ke data contoh awal.',
                           confirmLabel: 'Reset Data Demo',
                           destructive: true,
                           onConfirm: () => resetDemo(),
@@ -372,11 +598,11 @@ export function SettingsView() {
 
                 <button
                   type="submit"
-                  disabled={isSyncing}
+                  disabled={savingConfig || isSyncing}
                   className="inline-flex items-center gap-1.5 rounded-md bg-[#2F80ED] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D6FD8] disabled:opacity-60"
                 >
                   <Save className="h-3.5 w-3.5" />
-                  {isSyncing ? 'Menghubungkan...' : 'Simpan & Sinkronkan'}
+                  {savingConfig || isSyncing ? 'Menyimpan & Menghubungkan...' : 'Simpan & Sinkronkan'}
                 </button>
               </div>
             </form>
@@ -387,32 +613,42 @@ export function SettingsView() {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900">
-                  Referensi Skrip Google Apps Script (`Code.gs`)
+                  Skrip Google Apps Script Siap Pakai (`Code.gs`)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Struktur endpoint GET (`?action=getAllData`) dan POST (`Content-Type: text/plain;charset=utf-8`) tanpa error CORS preflight.
+                  Mendukung pembacaan (`doGet`) dan seluruh aksi simpan/edit/hapus (`doPost`) untuk 7 tab pada template `.xlsx`.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleCopyTemplate()}
-                className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                {copied ? (
-                  <>
-                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                    Tersalin
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" />
-                    Salin Template
-                  </>
-                )}
-              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadScript}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  Unduh Code.gs
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyTemplate()}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                      Tersalin
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      Salin Kode
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
-            <pre className="overflow-x-auto rounded-md border border-slate-200 bg-slate-900 p-4 font-mono text-xs text-slate-100 leading-relaxed max-h-72">
+            <pre className="overflow-x-auto rounded-md border border-slate-200 bg-slate-900 p-4 font-mono text-xs text-slate-100 leading-relaxed max-h-80">
               <code>{APPS_SCRIPT_TEMPLATE}</code>
             </pre>
           </section>
@@ -586,7 +822,7 @@ export function SettingsView() {
             </form>
           </section>
 
-          {/* Sub-section B: Ringkasan Saldo Awal Non-Kas/Bank (Piutang, Aset & Utang) */}
+          {/* Sub-section B: Ringkasan Saldo Awal Non-Kas/Bank */}
           <section className="rounded-lg border border-slate-200 bg-white overflow-hidden">
             <div className="border-b border-slate-200 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
               <div className="flex items-start gap-3">
@@ -702,6 +938,248 @@ export function SettingsView() {
                 </table>
               </div>
             )}
+          </section>
+        </div>
+      )}
+
+      {/* =====================================================================
+       * TAB 3: AKUN & KEAMANAN
+       * ==================================================================== */}
+      {activeTab === 'account' && (
+        <div className="space-y-6">
+          <section className="rounded-lg border border-slate-200 bg-white p-5 sm:p-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex items-center gap-3.5">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[#1E2430] text-white font-bold text-base uppercase shrink-0">
+                {(user?.username || 'U').slice(0, 2)}
+              </div>
+              <div>
+                <p className="text-base font-semibold text-slate-900">{user?.username}</p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Terdaftar pada{' '}
+                  {user?.createdAt ? formatDateID(user.createdAt.slice(0, 10)) : '-'} ·{' '}
+                  {config.appsScriptUrl
+                    ? `Spreadsheet tertaut${config.spreadsheetName ? ` (${config.spreadsheetName})` : ''}`
+                    : 'Mode Lokal'}
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => logout()}
+              className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-md border border-red-200 bg-white px-4 py-2 text-xs font-medium text-red-600 hover:bg-red-50 transition-colors"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              Keluar dari Akun Ini
+            </button>
+          </section>
+
+          {/* Multi-Account Switcher Management Card */}
+          <section className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+            <div className="border-b border-slate-200 px-5 py-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex items-start gap-3">
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-sky-50 text-[#2F80ED] shrink-0">
+                  <Users className="h-4 w-4" />
+                </div>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-900">
+                    Akun yang Sedang Masuk ({sessions.length})
+                  </h2>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Tambahkan beberapa akun sekaligus dan berpindah dalam 1 klik tanpa mengetik ulang username atau kata sandi.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setAddAccountModalOpen(true)}
+                className="inline-flex items-center gap-1.5 self-start sm:self-auto rounded-md bg-[#2F80ED] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#1D6FD8] transition-colors whitespace-nowrap"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                Tambah / Masuk Akun Lain
+              </button>
+            </div>
+
+            <div className="divide-y divide-slate-100">
+              {sessions.map((s) => {
+                const isCurrent = s.user.id === user?.id;
+                return (
+                  <div
+                    key={s.user.id}
+                    className={`px-5 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 ${
+                      isCurrent ? 'bg-sky-50/40' : 'hover:bg-slate-50/70'
+                    }`}
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`flex h-9 w-9 items-center justify-center rounded-full text-xs font-semibold uppercase text-white shrink-0 ${
+                          isCurrent ? 'bg-[#1E2430]' : 'bg-slate-600'
+                        }`}
+                      >
+                        {s.user.username.slice(0, 2)}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <p className="text-sm font-semibold text-slate-900 truncate">
+                            {s.user.username}
+                          </p>
+                          {isCurrent && (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                              <Check className="h-3 w-3" />
+                              Sedang Aktif
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-xs text-slate-500 truncate mt-0.5">
+                          {s.user.spreadsheetConfig.appsScriptUrl
+                            ? `Google Sheets · ${s.user.spreadsheetConfig.spreadsheetName || 'Tertaut'}`
+                            : 'Mode Lokal'}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 self-end sm:self-auto shrink-0">
+                      {!isCurrent && (
+                        <button
+                          type="button"
+                          onClick={() => void switchAccount(s.user.id)}
+                          className="inline-flex items-center gap-1.5 rounded-md border border-[#2F80ED] bg-white px-3 py-1.5 text-xs font-medium text-[#2F80ED] hover:bg-sky-50 transition-colors"
+                        >
+                          <ArrowLeftRight className="h-3.5 w-3.5" />
+                          Ganti ke Akun Ini
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => logout(s.user.id)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-red-200 hover:bg-red-50 hover:text-red-600 transition-colors"
+                      >
+                        <LogOut className="h-3.5 w-3.5" />
+                        Keluar
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {sessions.length > 1 && (
+              <div className="border-t border-slate-200 bg-slate-50 px-5 py-3 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-slate-500">
+                  Data rekening, transaksi, dan tautan spreadsheet setiap akun terpisah sepenuhnya.
+                </p>
+                <button
+                  type="button"
+                  onClick={logoutAll}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-red-200 bg-white px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 transition-colors"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Keluar dari Semua Akun
+                </button>
+              </div>
+            )}
+          </section>
+
+          <section className="rounded-lg border border-slate-200 bg-white p-5 sm:p-6">
+            <div className="flex items-start gap-3 mb-4">
+              <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-slate-100 text-slate-700 shrink-0">
+                <ShieldCheck className="h-4 w-4" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900">Ubah Kata Sandi</h2>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Perbarui kata sandi akun <span className="font-medium">{user?.username}</span> secara berkala untuk menjaga keamanan data Anda.
+                </p>
+              </div>
+            </div>
+
+            {passwordError && (
+              <div
+                role="alert"
+                className="mb-4 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700"
+              >
+                <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                <span>{passwordError}</span>
+              </div>
+            )}
+
+            <form onSubmit={handleChangePassword} className="space-y-4 max-w-md">
+              <div>
+                <label
+                  htmlFor="pwd-current"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Kata Sandi Saat Ini
+                </label>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <input
+                    id="pwd-current"
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={currentPassword}
+                    onChange={(e) => setCurrentPassword(e.target.value)}
+                    className="block w-full h-10 rounded-md border border-slate-300 pl-9 pr-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="pwd-new" className="block text-xs font-medium text-slate-700 mb-1">
+                  Kata Sandi Baru
+                </label>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <input
+                    id="pwd-new"
+                    type="password"
+                    required
+                    minLength={6}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    placeholder="Minimal 6 karakter"
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    className="block w-full h-10 rounded-md border border-slate-300 pl-9 pr-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="pwd-confirm"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Konfirmasi Kata Sandi Baru
+                </label>
+                <div className="relative">
+                  <KeyRound className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                  <input
+                    id="pwd-confirm"
+                    type="password"
+                    required
+                    minLength={6}
+                    maxLength={128}
+                    autoComplete="new-password"
+                    placeholder="Ulangi kata sandi baru"
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    className="block w-full h-10 rounded-md border border-slate-300 pl-9 pr-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={passwordBusy}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#2F80ED] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D6FD8] disabled:opacity-60"
+              >
+                <Save className="h-3.5 w-3.5" />
+                {passwordBusy ? 'Menyimpan...' : 'Simpan Kata Sandi Baru'}
+              </button>
+            </form>
           </section>
         </div>
       )}

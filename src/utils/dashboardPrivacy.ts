@@ -2,7 +2,7 @@ export type KpiCardKey = 'cashAndBank' | 'income' | 'expense' | 'netCashFlow';
 
 export type KpiPrivacyMap = Record<KpiCardKey, boolean>;
 
-export const KPI_PRIVACY_STORAGE_KEY = 'ucup_finance_kpi_privacy_v1';
+export const KPI_PRIVACY_STORAGE_KEY = 'fmt_kpi_privacy_v1';
 
 export const DEFAULT_KPI_PRIVACY: KpiPrivacyMap = {
   cashAndBank: false,

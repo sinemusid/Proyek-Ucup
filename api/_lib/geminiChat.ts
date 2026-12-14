@@ -136,7 +136,7 @@ export function buildSystemInstruction(context: AccountContextPayload): string {
     .join(', ');
 
   return [
-    'Anda adalah Asisten Keuangan pintar di aplikasi pembukuan "Ucup Finance" (berbahasa Indonesia).',
+    'Anda adalah Asisten Keuangan pintar di aplikasi pembukuan "Financial Manager Tools" (berbahasa Indonesia).',
     'Tugas utama Anda adalah membantu pengguna mencatat transaksi keuangan secara cepat melalui percakapan alami (multi-turn chat).',
     '',
     `Tanggal hari ini: ${todayISO} (format YYYY-MM-DD).`,

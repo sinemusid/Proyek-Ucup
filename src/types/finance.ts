@@ -124,6 +124,7 @@ export interface FinanceDataset {
 export interface SheetsApiConfig {
   appsScriptUrl: string;
   apiToken: string;
+  spreadsheetName?: string;
 }
 
 export type ConnectionMode = 'local' | 'connecting' | 'connected' | 'error';

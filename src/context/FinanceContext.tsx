@@ -1,17 +1,14 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { useAuth } from './AuthContext';
 import {
   applyLocalMutation,
-  clearSheetsConfig,
   createEmptyDataset,
-  DEFAULT_SHEETS_CONFIG,
+  EMPTY_SHEETS_CONFIG,
   fetchAllDataFromSheets,
   isLiveConfigured,
   loadLocalDemoData,
-  loadSheetsConfig,
   postActionToSheets,
   resetLocalDemoData,
-  saveSheetsConfig,
-  setExplicitLocalConfig,
   type SheetsAction,
 } from '../services/sheetsApi';
 import type {
@@ -117,8 +114,7 @@ interface FinanceContextValue {
   closeConfirm: () => void;
   syncData: (overrideConfig?: SheetsApiConfig) => Promise<boolean>;
   updateConfig: (newConfig: SheetsApiConfig) => Promise<boolean>;
-  restoreDefaultConfig: () => Promise<boolean>;
-  disconnectSheets: () => void;
+  disconnectSheets: () => Promise<boolean>;
   resetDemo: () => void;
   addExpense: (payload: AddExpensePayload) => Promise<boolean>;
   updateExpense: (payload: UpdateExpensePayload) => Promise<boolean>;
@@ -148,15 +144,23 @@ interface FinanceContextValue {
 const FinanceContext = createContext<FinanceContextValue | null>(null);
 
 export function FinanceProvider({ children }: { children: React.ReactNode }) {
-  const [config, setConfig] = useState<SheetsApiConfig>(() => loadSheetsConfig());
+  const { user, saveAccountSpreadsheet } = useAuth();
+  const userScope = user?.id ?? 'guest';
+  const initialConfig: SheetsApiConfig = user?.spreadsheetConfig ?? EMPTY_SHEETS_CONFIG;
+
+  const [config, setConfig] = useState<SheetsApiConfig>(() => ({
+    appsScriptUrl: initialConfig.appsScriptUrl || '',
+    apiToken: initialConfig.apiToken || '',
+    spreadsheetName: initialConfig.spreadsheetName || '',
+  }));
   const [dataset, setDataset] = useState<FinanceDataset>(() =>
-    isLiveConfigured(loadSheetsConfig()) ? createEmptyDataset() : loadLocalDemoData()
+    isLiveConfigured(initialConfig) ? createEmptyDataset() : loadLocalDemoData(userScope)
   );
   const [connectionMode, setConnectionMode] = useState<ConnectionMode>(() =>
-    isLiveConfigured(loadSheetsConfig()) ? 'connecting' : 'local'
+    isLiveConfigured(initialConfig) ? 'connecting' : 'local'
   );
   const [isInitialLoading, setIsInitialLoading] = useState<boolean>(() =>
-    isLiveConfigured(loadSheetsConfig())
+    isLiveConfigured(initialConfig)
   );
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -169,18 +173,23 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
   const [reportFocusAccount, setReportFocusAccount] = useState<string | null>(null);
   const [pendingJournalDraft, setPendingJournalDraft] = useState<JournalDraftPreset | null>(null);
   const [pendingJournalEdit, setPendingJournalEdit] = useState<JournalLine[] | null>(null);
-  const [txOrderMap, setTxOrderMap] = useState<TransactionOrderMap>(() => loadTransactionOrderMap());
-  const [budgets, setBudgets] = useState<BudgetItem[]>(() => loadBudgets());
+  const [txOrderMap, setTxOrderMap] = useState<TransactionOrderMap>(() =>
+    loadTransactionOrderMap(userScope)
+  );
+  const [budgets, setBudgets] = useState<BudgetItem[]>(() => loadBudgets(userScope));
 
   const [activeModal, setActiveModal] = useState<ActiveModal>(null);
   const [aiChatOpen, setAiChatOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogState | null>(null);
 
-  const persistOrderMap = useCallback((nextMap: TransactionOrderMap) => {
-    setTxOrderMap(nextMap);
-    saveTransactionOrderMap(nextMap);
-  }, []);
+  const persistOrderMap = useCallback(
+    (nextMap: TransactionOrderMap) => {
+      setTxOrderMap(nextMap);
+      saveTransactionOrderMap(nextMap, userScope);
+    },
+    [userScope]
+  );
 
   const addToast = useCallback(
     (type: ToastMessage['type'], title: string, message?: string) => {
@@ -203,7 +212,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       if (!isLiveConfigured(activeCfg)) {
         setIsSyncing(true);
         await new Promise((r) => setTimeout(r, 220));
-        setDataset(loadLocalDemoData());
+        setDataset(loadLocalDemoData(userScope));
         setConnectionMode('local');
         setInitialLoadError(null);
         setIsInitialLoading(false);
@@ -232,7 +241,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         setIsInitialLoading(false);
       }
     },
-    [config, addToast]
+    [config, userScope, addToast]
   );
 
   // Initial load: immediately pull live Google Sheets data without flashing demo data
@@ -245,53 +254,74 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
 
   const updateConfig = useCallback(
     async (newConfig: SheetsApiConfig): Promise<boolean> => {
-      saveSheetsConfig(newConfig);
-      setConfig(newConfig);
-      if (!isLiveConfigured(newConfig)) {
-        setDataset(loadLocalDemoData());
-        setConnectionMode('local');
-        setInitialLoadError(null);
-        setIsInitialLoading(false);
-        addToast('info', 'Mode Lokal Aktif', 'Aplikasi menggunakan data demo tersimpan di browser.');
-        return true;
+      const cleaned: SheetsApiConfig = {
+        appsScriptUrl: newConfig.appsScriptUrl.trim(),
+        apiToken: newConfig.apiToken.trim(),
+        spreadsheetName: (newConfig.spreadsheetName ?? '').trim(),
+      };
+      try {
+        const updatedUser = await saveAccountSpreadsheet(cleaned);
+        const savedCfg = updatedUser.spreadsheetConfig;
+        setConfig(savedCfg);
+        if (!isLiveConfigured(savedCfg)) {
+          setDataset(loadLocalDemoData(userScope));
+          setConnectionMode('local');
+          setInitialLoadError(null);
+          setIsInitialLoading(false);
+          addToast(
+            'info',
+            'Mode Lokal Aktif',
+            'Tautan spreadsheet akun dikosongkan. Menggunakan data lokal di browser.'
+          );
+          return true;
+        }
+        setConnectionMode('connecting');
+        const ok = await syncData(savedCfg);
+        if (ok) {
+          addToast(
+            'success',
+            'Spreadsheet Ditautkan',
+            'Konfigurasi disimpan ke akun Anda dan data berhasil disinkronkan.'
+          );
+        }
+        return ok;
+      } catch (err) {
+        addToast(
+          'error',
+          'Gagal Menyimpan Konfigurasi',
+          err instanceof Error ? err.message : 'Periksa kembali format URL Google Apps Script Anda.'
+        );
+        return false;
       }
-      setConnectionMode('connecting');
-      const ok = await syncData(newConfig);
-      if (ok) {
-        addToast('success', 'Terhubung ke Google Sheets', 'Data keuangan berhasil disinkronkan.');
-      }
-      return ok;
     },
-    [syncData, addToast]
+    [saveAccountSpreadsheet, userScope, syncData, addToast]
   );
 
-  const restoreDefaultConfig = useCallback(async (): Promise<boolean> => {
-    clearSheetsConfig();
-    const defaultCfg: SheetsApiConfig = { ...DEFAULT_SHEETS_CONFIG };
-    setConfig(defaultCfg);
-    setConnectionMode('connecting');
-    const ok = await syncData(defaultCfg);
-    if (ok) {
-      addToast('success', 'Konfigurasi Default Aktif', 'Data live Google Sheets berhasil dimuat.');
+  const disconnectSheets = useCallback(async (): Promise<boolean> => {
+    try {
+      await saveAccountSpreadsheet(EMPTY_SHEETS_CONFIG);
+      setConfig({ ...EMPTY_SHEETS_CONFIG });
+      setDataset(loadLocalDemoData(userScope));
+      setConnectionMode('local');
+      setInitialLoadError(null);
+      setIsInitialLoading(false);
+      addToast('info', 'Tautan Spreadsheet Diputus', 'Akun beralih ke Mode Lokal.');
+      return true;
+    } catch (err) {
+      addToast(
+        'error',
+        'Gagal Memutus Tautan',
+        err instanceof Error ? err.message : 'Terjadi kesalahan saat memutus tautan spreadsheet.'
+      );
+      return false;
     }
-    return ok;
-  }, [syncData, addToast]);
-
-  const disconnectSheets = useCallback(() => {
-    setExplicitLocalConfig();
-    setConfig({ appsScriptUrl: '', apiToken: '' });
-    setDataset(loadLocalDemoData());
-    setConnectionMode('local');
-    setInitialLoadError(null);
-    setIsInitialLoading(false);
-    addToast('info', 'Koneksi Diputus', 'Beralih ke Mode Lokal.');
-  }, [addToast]);
+  }, [saveAccountSpreadsheet, userScope, addToast]);
 
   const resetDemo = useCallback(() => {
-    const fresh = resetLocalDemoData();
+    const fresh = resetLocalDemoData(userScope);
     setDataset(fresh);
-    addToast('success', 'Data Demo Direset', 'Data contoh telah dikembalikan ke kondisi awal.');
-  }, [addToast]);
+    addToast('success', 'Data Demo Direset', 'Data contoh lokal akun Anda dikembalikan ke kondisi awal.');
+  }, [userScope, addToast]);
 
   const executeMutation = useCallback(
     async (action: SheetsAction, payload: unknown, successTitle: string, successDetail?: string): Promise<boolean> => {
@@ -301,7 +331,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           await postActionToSheets(config, action, payload);
           await syncData(config);
         } else {
-          setDataset((prev) => applyLocalMutation(prev, action, payload));
+          setDataset((prev) => applyLocalMutation(prev, action, payload, userScope));
         }
         addToast('success', successTitle, successDetail);
         return true;
@@ -316,7 +346,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         setIsSubmitting(false);
       }
     },
-    [config, syncData, addToast]
+    [config, userScope, syncData, addToast]
   );
 
   const addExpense = useCallback(
@@ -374,7 +404,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             );
           }
         } else {
-          setDataset((prev) => applyLocalMutation(prev, 'updateExpense', payload));
+          setDataset((prev) => applyLocalMutation(prev, 'updateExpense', payload, userScope));
         }
         addToast('success', 'Pengeluaran Diperbarui', 'Perubahan transaksi berhasil disimpan.');
         return true;
@@ -389,7 +419,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         setIsSubmitting(false);
       }
     },
-    [config, addToast, txOrderMap, persistOrderMap]
+    [config, userScope, addToast, txOrderMap, persistOrderMap]
   );
 
   const addDeposit = useCallback(
@@ -443,7 +473,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             );
           }
         } else {
-          setDataset((prev) => applyLocalMutation(prev, 'updateDeposit', payload));
+          setDataset((prev) => applyLocalMutation(prev, 'updateDeposit', payload, userScope));
         }
         addToast('success', 'Setoran Diperbarui', 'Perubahan setoran berhasil disimpan.');
         return true;
@@ -458,7 +488,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         setIsSubmitting(false);
       }
     },
-    [config, addToast, txOrderMap, persistOrderMap]
+    [config, userScope, addToast, txOrderMap, persistOrderMap]
   );
 
   const addTransfer = useCallback(
@@ -511,7 +541,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             );
           }
         } else {
-          setDataset((prev) => applyLocalMutation(prev, 'updateTransfer', payload));
+          setDataset((prev) => applyLocalMutation(prev, 'updateTransfer', payload, userScope));
         }
         addToast('success', 'Transfer Dana Diperbarui', 'Perubahan transfer berhasil disimpan.');
         return true;
@@ -526,7 +556,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         setIsSubmitting(false);
       }
     },
-    [config, addToast, txOrderMap, persistOrderMap]
+    [config, userScope, addToast, txOrderMap, persistOrderMap]
   );
 
   const addJournal = useCallback(
@@ -560,7 +590,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           });
           await syncData(config);
         } else {
-          setDataset((prev) => applyLocalMutation(prev, 'updateJournal', payload));
+          setDataset((prev) => applyLocalMutation(prev, 'updateJournal', payload, userScope));
         }
         addToast('success', 'Jurnal Diperbarui', `Jurnal #${payload.journalNumber} berhasil diperbarui.`);
         return true;
@@ -575,7 +605,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         setIsSubmitting(false);
       }
     },
-    [config, syncData, addToast]
+    [config, userScope, syncData, addToast]
   );
 
   const reorderTransaction = useCallback(
@@ -736,7 +766,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
           setDataset((prev) => {
             let next = prev;
             for (const item of payloads) {
-              next = applyLocalMutation(next, 'saveBankDetail', item);
+              next = applyLocalMutation(next, 'saveBankDetail', item, userScope);
             }
             return next;
           });
@@ -758,7 +788,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         setIsSubmitting(false);
       }
     },
-    [config, syncData, addToast]
+    [config, userScope, syncData, addToast]
   );
 
   const addReconciliation = useCallback(
@@ -821,7 +851,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
     (payload: BudgetItemPayload) => {
       setBudgets((prev) => {
         const next = upsertBudgetItem(prev, payload);
-        saveBudgets(next);
+        saveBudgets(next, userScope);
         return next;
       });
       addToast(
@@ -830,19 +860,19 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         `Batas anggaran untuk "${payload.accountName}" berhasil disimpan.`
       );
     },
-    [addToast]
+    [userScope, addToast]
   );
 
   const deleteBudget = useCallback(
     (id: string) => {
       setBudgets((prev) => {
         const next = prev.filter((b) => b.id !== id);
-        saveBudgets(next);
+        saveBudgets(next, userScope);
         return next;
       });
       addToast('success', 'Anggaran Dihapus', 'Item anggaran berhasil dihapus.');
     },
-    [addToast]
+    [userScope, addToast]
   );
 
   const copyBudgetsFromMonth = useCallback(
@@ -851,7 +881,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       setBudgets((prev) => {
         const res = copyBudgetsFromPreviousMonth(prev, fromMonthKey, toMonthKey);
         copied = res.copiedCount;
-        saveBudgets(res.next);
+        saveBudgets(res.next, userScope);
         return res.next;
       });
       if (copied > 0) {
@@ -861,7 +891,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
       }
       return copied;
     },
-    [addToast]
+    [userScope, addToast]
   );
 
   const requestConfirm = useCallback((dialog: ConfirmDialogState) => {
@@ -910,7 +940,6 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         closeConfirm,
         syncData,
         updateConfig,
-        restoreDefaultConfig,
         disconnectSheets,
         resetDemo,
         addExpense,

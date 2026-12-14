@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createDemoDataset } from '../data/demoData';
+import { createDemoDataset } from './testFixtures';
 import {
   buildAccountContextForAI,
   draftToDepositPayload,

@@ -1,6 +1,8 @@
 import React from 'react';
 import { CloudOff, Loader2, RefreshCw, Settings } from 'lucide-react';
+import { AddAccountModal } from './components/AddAccountModal';
 import { AIChatDrawer } from './components/AIChatDrawer';
+import { AuthView } from './components/AuthView';
 import { BankingOverview, BankDetailView } from './components/BankingView';
 import { BudgetingView } from './components/BudgetingView';
 import { ChartOfAccountsView } from './components/ChartOfAccountsView';
@@ -10,6 +12,7 @@ import { ManualJournalsView } from './components/ManualJournalsView';
 import { ReportsView } from './components/ReportsView';
 import { SettingsView } from './components/SettingsView';
 import { ActiveModalsHost } from './components/TransactionModals';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { FinanceProvider, useFinance } from './context/FinanceContext';
 
 function PageContent() {
@@ -104,14 +107,45 @@ function PageContent() {
   }
 }
 
-export default function App() {
+function AuthenticatedWorkspace() {
+  const { user, isHydrating } = useAuth();
+
+  if (isHydrating) {
+    return (
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex min-h-screen flex-col items-center justify-center bg-[#F8FAFC] px-4 text-center"
+      >
+        <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-sky-50 border border-sky-100 text-[#2F80ED] mb-3">
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+        <p className="text-sm font-medium text-slate-700">Memulihkan sesi akun...</p>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthView />;
+  }
+
+  // Keyed by user.id so switching accounts always mounts a clean isolated workspace.
   return (
-    <FinanceProvider>
+    <FinanceProvider key={user.id}>
       <Layout>
         <PageContent />
       </Layout>
       <ActiveModalsHost />
       <AIChatDrawer />
+      <AddAccountModal />
     </FinanceProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AuthenticatedWorkspace />
+    </AuthProvider>
   );
 }

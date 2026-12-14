@@ -19,16 +19,21 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Download,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   GripVertical,
+  Link2,
   MessageSquareText,
   Pencil,
   Plus,
   TrendingDown,
   TrendingUp,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useFinance } from '../context/FinanceContext';
+import { downloadSpreadsheetTemplateXlsx } from '../utils/spreadsheetTemplate';
 import {
   getDashboardMetrics,
   type DashboardPeriodPreset,
@@ -133,8 +138,10 @@ function CardEyeButton({
 }
 
 export function DashboardView() {
+  const { user } = useAuth();
   const {
     dataset,
+    connectionMode,
     txOrderMap,
     setActiveModal,
     setAiChatOpen,
@@ -142,6 +149,7 @@ export function DashboardView() {
     openBankDetail,
     openReport,
     reorderTransaction,
+    addToast,
   } = useFinance();
 
   // Privacy state persisted in localStorage
@@ -247,7 +255,8 @@ export function DashboardView() {
           <p className="text-sm text-slate-500 mt-0.5">
             Periode <span className="font-medium text-slate-700 tabular-nums">{periodRangeDisplay}</span>
             <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-            Ringkasan kas, arus kas, piutang, dan utang aktif Ucup.
+            Ringkasan kas, arus kas, piutang, dan utang akun{' '}
+            <span className="font-medium text-slate-700">{user?.username}</span>.
           </p>
         </div>
 
@@ -286,6 +295,44 @@ export function DashboardView() {
           </button>
         </div>
       </div>
+
+      {/* Spreadsheet Linking Prompt when account is still in Local Mode */}
+      {connectionMode === 'local' && (
+        <section className="rounded-lg border border-sky-200 bg-sky-50/70 px-4 py-3 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <FileSpreadsheet className="h-4 w-4 text-[#2F80ED] shrink-0 mt-0.5" />
+            <p className="text-xs text-slate-700 leading-relaxed">
+              <span className="font-semibold text-slate-900">Mode Lokal Aktif.</span>{' '}
+              Akun <span className="font-medium">{user?.username}</span> belum menautkan Google Sheets pribadi. Unduh template spreadsheet lalu tautkan agar data tersimpan di Google Drive Anda.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                downloadSpreadsheetTemplateXlsx('starter');
+                addToast(
+                  'success',
+                  'Template Spreadsheet Diunduh',
+                  'Unggah file .xlsx ke Google Drive lalu buka dengan Google Sheets.'
+                );
+              }}
+              className="inline-flex items-center gap-1.5 rounded-md border border-sky-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-sky-50 transition-colors whitespace-nowrap"
+            >
+              <Download className="h-3.5 w-3.5 text-[#2F80ED]" />
+              <span>Unduh Template (.xlsx)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigate('settings')}
+              className="inline-flex items-center gap-1.5 rounded-md bg-[#2F80ED] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1D6FD8] transition-colors whitespace-nowrap"
+            >
+              <Link2 className="h-3.5 w-3.5" />
+              <span>Tautkan Spreadsheet</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Header Row 2: Period Filter Bar + Global Privacy Mode Toggle */}
       <div className="space-y-3">

@@ -1,4 +1,4 @@
-import { createDemoDataset } from '../data/demoData';
+import { createStarterTemplateDataset } from '../utils/spreadsheetTemplate';
 import type {
   AccountStatus,
   AddAccountPayload,
@@ -17,21 +17,13 @@ import type {
   UpdateTransferPayload,
 } from '../types/finance';
 
-const CONFIG_STORAGE_KEY = 'ucup_finance_sheets_config';
-const DEMO_DATA_STORAGE_KEY = 'ucup_finance_demo_dataset_v3';
+const DEMO_DATA_STORAGE_PREFIX = 'fmt_local_dataset_v2';
 
-export const DEFAULT_APPS_SCRIPT_URL =
-  'https://script.google.com/macros/s/AKfycbxfbk_970kA0jCgvc2FSl-0WTXqzcnJxELhka3B2_noYRciHc9fgq4Aat1BuNpfVKCOFg/exec';
-export const DEFAULT_API_TOKEN = 'yusufal123';
-
-export const DEFAULT_SHEETS_CONFIG: SheetsApiConfig = {
-  appsScriptUrl: DEFAULT_APPS_SCRIPT_URL,
-  apiToken: DEFAULT_API_TOKEN,
+export const EMPTY_SHEETS_CONFIG: SheetsApiConfig = {
+  appsScriptUrl: '',
+  apiToken: '',
+  spreadsheetName: '',
 };
-
-interface StoredSheetsConfig extends Partial<SheetsApiConfig> {
-  explicitLocal?: boolean;
-}
 
 export type SheetsAction =
   | 'addExpense'
@@ -60,98 +52,49 @@ export function createEmptyDataset(): FinanceDataset {
   };
 }
 
-export function isUsingDefaultConfig(config: SheetsApiConfig): boolean {
-  return (
-    config.appsScriptUrl.trim() === DEFAULT_APPS_SCRIPT_URL &&
-    config.apiToken.trim() === DEFAULT_API_TOKEN
-  );
-}
-
-export function loadSheetsConfig(): SheetsApiConfig {
-  try {
-    const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
-    if (!raw) {
-      return { ...DEFAULT_SHEETS_CONFIG };
-    }
-    const parsed = JSON.parse(raw) as StoredSheetsConfig;
-    if (parsed.explicitLocal) {
-      return { appsScriptUrl: '', apiToken: '' };
-    }
-    const url = (parsed.appsScriptUrl ?? '').trim();
-    const token = (parsed.apiToken ?? '').trim();
-    if (!url) {
-      return { ...DEFAULT_SHEETS_CONFIG };
-    }
-    return {
-      appsScriptUrl: url,
-      apiToken: token,
-    };
-  } catch {
-    return { ...DEFAULT_SHEETS_CONFIG };
-  }
-}
-
-export function saveSheetsConfig(config: SheetsApiConfig): void {
-  const url = config.appsScriptUrl.trim();
-  const token = config.apiToken.trim();
-  if (!url) {
-    const localPayload: StoredSheetsConfig = {
-      appsScriptUrl: '',
-      apiToken: '',
-      explicitLocal: true,
-    };
-    localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(localPayload));
-    return;
-  }
-  const clean: SheetsApiConfig = {
-    appsScriptUrl: url,
-    apiToken: token,
-  };
-  localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(clean));
-}
-
-export function setExplicitLocalConfig(): void {
-  const localPayload: StoredSheetsConfig = {
-    appsScriptUrl: '',
-    apiToken: '',
-    explicitLocal: true,
-  };
-  localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(localPayload));
-}
-
-export function clearSheetsConfig(): void {
-  localStorage.removeItem(CONFIG_STORAGE_KEY);
-}
-
 export function isLiveConfigured(config: SheetsApiConfig): boolean {
-  return Boolean(config.appsScriptUrl && /^https?:\/\//i.test(config.appsScriptUrl));
+  const url = (config.appsScriptUrl ?? '').trim();
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
-export function loadLocalDemoData(): FinanceDataset {
+function getDemoStorageKey(scopeKey?: string): string {
+  return scopeKey ? `${DEMO_DATA_STORAGE_PREFIX}:${scopeKey}` : DEMO_DATA_STORAGE_PREFIX;
+}
+
+export function loadLocalDemoData(scopeKey?: string): FinanceDataset {
   try {
-    const raw = localStorage.getItem(DEMO_DATA_STORAGE_KEY);
+    if (typeof localStorage === 'undefined') return createStarterTemplateDataset();
+    const key = getDemoStorageKey(scopeKey);
+    const raw = localStorage.getItem(key);
     if (!raw) {
-      const seed = createDemoDataset();
-      localStorage.setItem(DEMO_DATA_STORAGE_KEY, JSON.stringify(seed));
+      const seed = createStarterTemplateDataset();
+      localStorage.setItem(key, JSON.stringify(seed));
       return seed;
     }
     return JSON.parse(raw) as FinanceDataset;
   } catch {
-    return createDemoDataset();
+    return createStarterTemplateDataset();
   }
 }
 
-export function saveLocalDemoData(dataset: FinanceDataset): void {
+export function saveLocalDemoData(dataset: FinanceDataset, scopeKey?: string): void {
   try {
-    localStorage.setItem(DEMO_DATA_STORAGE_KEY, JSON.stringify(dataset));
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(getDemoStorageKey(scopeKey), JSON.stringify(dataset));
   } catch {
     // Ignore storage quota errors in restricted environments
   }
 }
 
-export function resetLocalDemoData(): FinanceDataset {
-  const fresh = createDemoDataset();
-  saveLocalDemoData(fresh);
+export function resetLocalDemoData(scopeKey?: string): FinanceDataset {
+  const fresh = createStarterTemplateDataset();
+  saveLocalDemoData(fresh, scopeKey);
   return fresh;
 }
 
@@ -324,7 +267,8 @@ export async function postActionToSheets<T = unknown>(
 export function applyLocalMutation(
   current: FinanceDataset,
   action: SheetsAction,
-  payload: unknown
+  payload: unknown,
+  scopeKey?: string
 ): FinanceDataset {
   const next: FinanceDataset = {
     accounts: [...current.accounts],
@@ -632,37 +576,51 @@ export function applyLocalMutation(
     }
   }
 
-  saveLocalDemoData(next);
+  saveLocalDemoData(next, scopeKey);
   return next;
 }
 
-export const APPS_SCRIPT_TEMPLATE = `// Google Apps Script Web App API untuk Ucup Finance
-// Deploy sebagai Web App: Execute as "Me", Who has access: "Anyone"
+export const APPS_SCRIPT_TEMPLATE = `// ============================================================================
+// Google Apps Script Web App API — Financial Manager Tools
+// ============================================================================
+// Cara pasang:
+// 1. Unggah file Template_Financial_Manager_Tools.xlsx ke Google Drive, lalu
+//    buka dengan Google Sheets dan simpan sebagai Google Spreadsheet.
+// 2. Buka Ekstensi -> Apps Script, tempel seluruh kode ini ke Code.gs.
+// 3. Ganti API_TOKEN di bawah dengan token rahasia Anda sendiri.
+// 4. Klik Terapkan (Deploy) -> Deployment baru -> Aplikasi Web:
+//    - Jalankan sebagai: Saya (Me)
+//    - Yang memiliki akses: Siapa saja (Anyone)
+// 5. Salin URL Web App (/exec) dan API_TOKEN ke Pengaturan -> Integrasi Google Sheets.
+
 const API_TOKEN = "GANTI_DENGAN_TOKEN_RAHASIA_ANDA";
 
-const SHEET_IDS = {
-  accounts: "ID_SPREADSHEET_BAGAN_AKUN",
-  deposits: "ID_SPREADSHEET_SETORAN",
-  expenses: "ID_SPREADSHEET_PENGELUARAN",
-  transfers: "ID_SPREADSHEET_TRANSFER_DANA",
-  journals: "ID_SPREADSHEET_JURNAL_DAN_REKENING"
+const TABS = {
+  accounts: "Bagan_Akun",
+  bankDetails: "Detail_Rekening",
+  deposits: "Setoran",
+  expenses: "Pengeluaran",
+  transfers: "Transfer_Dana",
+  journals: "Jurnal_Manual",
+  reconciliations: "Rekonsiliasi_Bank"
 };
 
 function doGet(e) {
-  if (API_TOKEN && e.parameter.token !== API_TOKEN) {
+  if (API_TOKEN && (!e || !e.parameter || e.parameter.token !== API_TOKEN)) {
     return jsonResponse({ status: "error", message: "Token tidak valid" });
   }
-  if (e.parameter.action === "getAllData") {
+  if (e && e.parameter && e.parameter.action === "getAllData") {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
     return jsonResponse({
       status: "success",
       data: {
-        accounts: readSheet(SHEET_IDS.accounts, "Bagan_Akun"),
-        deposits: readSheet(SHEET_IDS.deposits, "Setoran", true),
-        expenses: readSheet(SHEET_IDS.expenses, "Pengeluaran", true),
-        transfers: readSheet(SHEET_IDS.transfers, "Transfer_Dana", true),
-        journals: readSheet(SHEET_IDS.journals, "Jurnal_Manual", true),
-        bankDetails: readSheet(SHEET_IDS.journals, "Detail_Rekening"),
-        reconciliations: readSheet(SHEET_IDS.journals, "Rekonsiliasi_Bank")
+        accounts: readSheet(ss, TABS.accounts, false),
+        bankDetails: readSheet(ss, TABS.bankDetails, false),
+        deposits: readSheet(ss, TABS.deposits, true),
+        expenses: readSheet(ss, TABS.expenses, true),
+        transfers: readSheet(ss, TABS.transfers, true),
+        journals: readSheet(ss, TABS.journals, true),
+        reconciliations: readSheet(ss, TABS.reconciliations, false)
       }
     });
   }
@@ -670,24 +628,209 @@ function doGet(e) {
 }
 
 function doPost(e) {
-  const body = JSON.parse(e.postData.contents);
-  if (API_TOKEN && body.token !== API_TOKEN) {
-    return jsonResponse({ status: "error", message: "Token tidak valid" });
+  try {
+    const body = JSON.parse(e.postData.contents);
+    if (API_TOKEN && body.token !== API_TOKEN) {
+      return jsonResponse({ status: "error", message: "Token tidak valid" });
+    }
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const action = body.action;
+    const p = body.payload || {};
+
+    if (action === "addExpense") {
+      const sheet = getTab(ss, TABS.expenses);
+      const items = Array.isArray(p.items) ? p.items : [];
+      const grandTotal = items.reduce(function(sum, it) { return sum + (Number(it.expenseAmount) || 0); }, 0);
+      const nextEntry = getNextNumber(sheet, 6);
+      items.forEach(function(it) {
+        sheet.appendRow([
+          p.expenseDate || "",
+          it.expenseDescription || "",
+          it.expenseAccount || "",
+          p.paidThrough || "",
+          p.vendor || "",
+          nextEntry,
+          Number(it.expenseAmount) || 0,
+          grandTotal,
+          p.reference || ""
+        ]);
+      });
+    } else if (action === "addDeposit") {
+      const sheet = getTab(ss, TABS.deposits);
+      sheet.appendRow([
+        p.transactionDate || "",
+        "Deposit",
+        p.fromAccount || "",
+        p.toAccount || "",
+        p.reference || "",
+        p.description || "",
+        p.paymentMode || "",
+        Number(p.total) || 0
+      ]);
+    } else if (action === "addTransfer") {
+      const sheet = getTab(ss, TABS.transfers);
+      sheet.appendRow([
+        p.transactionDate || "",
+        "Funds Transfer",
+        p.fromAccount || "",
+        p.toAccount || "",
+        p.reference || "",
+        p.description || "",
+        Number(p.total) || 0
+      ]);
+    } else if (action === "addJournal") {
+      const sheet = getTab(ss, TABS.journals);
+      const nextNum = getNextNumber(sheet, 2);
+      const journalId = "jrn-" + Date.now();
+      const lines = Array.isArray(p.lines) ? p.lines : [];
+      lines.forEach(function(line) {
+        sheet.appendRow([
+          journalId,
+          nextNum,
+          p.journalDate || "",
+          p.reversingDate || "",
+          p.referenceNumber || "",
+          p.notes || "",
+          p.reportingMethod || "Akrual maupun Kas",
+          "IDR",
+          p.status || "Published",
+          line.accountName || "",
+          line.lineDescription || "",
+          Number(line.debit) || 0,
+          Number(line.credit) || 0
+        ]);
+      });
+    } else if (action === "addAccount") {
+      const sheet = getTab(ss, TABS.accounts);
+      const rows = sheet.getDataRange().getValues();
+      let updated = false;
+      if (p.accountId) {
+        for (let r = 1; r < rows.length; r++) {
+          if (String(rows[r][0]) === String(p.accountId)) {
+            sheet.getRange(r + 1, 1, 1, 8).setValues([[
+              p.accountId, p.accountName || "", p.accountCode || "", p.description || "",
+              p.accountType || "Expense", p.accountStatus || "Active", "IDR", p.parentAccount || ""
+            ]]);
+            updated = true;
+            break;
+          }
+        }
+      }
+      if (!updated) {
+        sheet.appendRow([
+          p.accountId || ("acc-" + Date.now()), p.accountName || "", p.accountCode || "",
+          p.description || "", p.accountType || "Expense", p.accountStatus || "Active",
+          "IDR", p.parentAccount || ""
+        ]);
+      }
+    } else if (action === "updateAccountStatus") {
+      const sheet = getTab(ss, TABS.accounts);
+      const rows = sheet.getDataRange().getValues();
+      for (let r = 1; r < rows.length; r++) {
+        if (String(rows[r][0]) === String(p.accountId)) {
+          sheet.getRange(r + 1, 6).setValue(p.accountStatus || "Active");
+          break;
+        }
+      }
+    } else if (action === "saveBankDetail") {
+      const sheet = getTab(ss, TABS.bankDetails);
+      const rows = sheet.getDataRange().getValues();
+      const id = p.accountId || ("acc-bank-" + Date.now());
+      if (p.isPrimary) {
+        for (let r = 1; r < rows.length; r++) {
+          sheet.getRange(r + 1, 9).setValue(false);
+        }
+      }
+      const rowData = [
+        id, p.accountName || "", p.accountType || "Bank", p.bankName || "",
+        p.accountNumber || "", p.bankIdentifierCode || "", Number(p.openingBalance) || 0,
+        p.openingBalanceDate || "", Boolean(p.isPrimary), p.status || "Active", p.description || ""
+      ];
+      let found = false;
+      for (let r = 1; r < rows.length; r++) {
+        if (String(rows[r][0]) === String(id) || String(rows[r][1]) === String(p.accountName)) {
+          sheet.getRange(r + 1, 1, 1, 11).setValues([rowData]);
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        sheet.appendRow(rowData);
+      }
+    } else if (action === "addReconciliation") {
+      const sheet = getTab(ss, TABS.reconciliations);
+      const diff = Number(p.difference) || 0;
+      sheet.appendRow([
+        "rec-" + Date.now(), p.accountName || "", p.statementDate || "",
+        Number(p.closingBalanceBank) || 0, Number(p.bookBalance) || 0, diff,
+        Math.round(diff) === 0 ? "Reconciled" : "Discrepancy", p.notes || ""
+      ]);
+    } else if (action === "deleteRow") {
+      const tabMap = {
+        expenses: TABS.expenses,
+        deposits: TABS.deposits,
+        transfers: TABS.transfers,
+        journals: TABS.journals
+      };
+      const sheetName = tabMap[p.sheetKey];
+      if (sheetName && Number(p.rowIndex) >= 2) {
+        const sheet = getTab(ss, sheetName);
+        if (p.sheetKey === "journals") {
+          const rows = sheet.getDataRange().getValues();
+          const targetIdx = Number(p.rowIndex) - 1;
+          const targetId = rows[targetIdx] ? String(rows[targetIdx][0]) : "";
+          for (let r = rows.length - 1; r >= 1; r--) {
+            if ((targetId && String(rows[r][0]) === targetId) || r === targetIdx) {
+              sheet.deleteRow(r + 1);
+            }
+          }
+        } else {
+          sheet.deleteRow(Number(p.rowIndex));
+        }
+      }
+    } else {
+      return jsonResponse({ status: "error", message: "Action POST tidak dikenal: " + action });
+    }
+
+    return jsonResponse({ status: "success", action: action });
+  } catch (err) {
+    return jsonResponse({ status: "error", message: String(err && err.message ? err.message : err) });
   }
-  // Tangani action: addExpense, addDeposit, addTransfer, addJournal,
-  // addAccount, updateAccountStatus, saveBankDetail, addReconciliation, deleteRow
-  return jsonResponse({ status: "success", action: body.action });
 }
 
-function readSheet(ssId, tabName, includeRowIndex) {
-  const sheet = SpreadsheetApp.openById(ssId).getSheetByName(tabName);
+function getTab(ss, tabName) {
+  const sheet = ss.getSheetByName(tabName);
+  if (!sheet) throw new Error("Tab '" + tabName + "' tidak ditemukan di spreadsheet.");
+  return sheet;
+}
+
+function getNextNumber(sheet, colIndex1Based) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return 1;
+  const vals = sheet.getRange(2, colIndex1Based, lastRow - 1, 1).getValues();
+  let maxVal = 0;
+  vals.forEach(function(r) {
+    const n = Number(r[0]) || 0;
+    if (n > maxVal) maxVal = n;
+  });
+  return maxVal + 1;
+}
+
+function readSheet(ss, tabName, includeRowIndex) {
+  const sheet = ss.getSheetByName(tabName);
   if (!sheet) return [];
   const values = sheet.getDataRange().getValues();
   if (values.length < 2) return [];
   const headers = values[0];
   return values.slice(1).map(function(row, idx) {
     const obj = includeRowIndex ? { rowIndex: idx + 2 } : {};
-    headers.forEach(function(h, col) { obj[h] = row[col]; });
+    headers.forEach(function(h, col) {
+      let val = row[col];
+      if (val instanceof Date) {
+        val = Utilities.formatDate(val, ss.getSpreadsheetTimeZone(), "yyyy-MM-dd");
+      }
+      obj[h] = val;
+    });
     return obj;
   });
 }

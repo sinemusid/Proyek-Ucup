@@ -1191,7 +1191,7 @@ function ReconciliationModal({ accountName }: { accountName: string }) {
   return (
     <ModalBackdrop
       title={`Rekonsiliasi Akun — ${accountName}`}
-      subtitle="Bandingkan saldo akhir rekening koran bank Anda dengan Saldo Buku Ucup Finance."
+      subtitle="Bandingkan saldo akhir rekening koran bank Anda dengan Saldo Buku Financial Manager Tools."
       onClose={() => setActiveModal(null)}
     >
       <form onSubmit={handleSubmit} className="p-5 space-y-4">

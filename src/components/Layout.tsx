@@ -3,6 +3,7 @@ import {
   BarChart3,
   BookOpen,
   Building2,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   CloudOff,
   FileSpreadsheet,
   Home,
+  LogOut,
   Menu,
   MessageSquareText,
   PanelLeftClose,
@@ -19,6 +21,9 @@ import {
   Search,
   Settings,
   Target,
+  User,
+  UserPlus,
+  Users,
   X,
   AlertCircle,
   Info,
@@ -26,10 +31,13 @@ import {
   ArrowDownLeft,
   ArrowLeftRight,
   FileText,
+  Download,
 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useFinance } from '../context/FinanceContext';
 import type { NavPage, ReportId } from '../types/finance';
 import { formatDateID, formatIDR } from '../utils/formatters';
+import { downloadSpreadsheetTemplateXlsx } from '../utils/spreadsheetTemplate';
 
 interface LayoutProps {
   children: React.ReactNode;
@@ -44,8 +52,14 @@ const REPORT_SEARCH_ITEMS: Array<{ id: ReportId; name: string; category: string 
 ];
 
 export function Layout({ children }: LayoutProps) {
+  const { user, sessions, switchAccount, logout, logoutAll, setAddAccountModalOpen } = useAuth();
+  const otherSessions = useMemo(
+    () => sessions.filter((s) => s.user.id !== user?.id),
+    [sessions, user?.id]
+  );
   const {
     dataset,
+    config,
     activePage,
     connectionMode,
     isSyncing,
@@ -60,12 +74,14 @@ export function Layout({ children }: LayoutProps) {
     syncData,
     dismissToast,
     closeConfirm,
+    addToast,
   } = useFinance();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [accountantExpanded, setAccountantExpanded] = useState(true);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const [mobileSearchOpen, setMobileSearchOpen] = useState(false);
@@ -73,6 +89,7 @@ export function Layout({ children }: LayoutProps) {
 
   const quickAddRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLDivElement>(null);
+  const accountMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -81,6 +98,9 @@ export function Layout({ children }: LayoutProps) {
       }
       if (searchRef.current && !searchRef.current.contains(e.target as Node)) {
         setSearchOpen(false);
+      }
+      if (accountMenuRef.current && !accountMenuRef.current.contains(e.target as Node)) {
+        setAccountMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDocClick);
@@ -292,7 +312,7 @@ export function Layout({ children }: LayoutProps) {
           </button>
         </nav>
 
-        {/* Bottom Section: Pengaturan & Collapse toggle */}
+        {/* Bottom Section: Pengaturan, Keluar & Collapse toggle */}
         <div className="p-2.5 border-t border-slate-200 space-y-1">
           <button
             type="button"
@@ -307,6 +327,58 @@ export function Layout({ children }: LayoutProps) {
             <Settings className="h-4 w-4 shrink-0" />
             {!compact && <span>Pengaturan</span>}
           </button>
+
+          {isMobile && (
+            <div className="pt-1.5 mt-1.5 border-t border-slate-200 space-y-1">
+              {otherSessions.length > 0 && (
+                <div className="pb-1 space-y-0.5">
+                  <p className="px-3 py-1 text-[11px] font-semibold text-slate-400">
+                    Ganti Akun (1 Klik)
+                  </p>
+                  {otherSessions.map((s) => (
+                    <button
+                      key={s.user.id}
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        void switchAccount(s.user.id);
+                      }}
+                      className="w-full flex items-center gap-2.5 rounded-md px-3 py-1.5 text-left text-xs font-medium text-slate-700 hover:bg-slate-200/70 transition-colors"
+                    >
+                      <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-600 text-[10px] font-semibold uppercase text-white shrink-0">
+                        {s.user.username.slice(0, 2)}
+                      </span>
+                      <span className="truncate flex-1">{s.user.username}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setAddAccountModalOpen(true);
+                }}
+                className="w-full flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-[#2F80ED] hover:bg-sky-50 transition-colors whitespace-nowrap"
+              >
+                <UserPlus className="h-4 w-4 shrink-0" />
+                <span>Tambah Akun Lain</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  logout();
+                }}
+                className="w-full flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-red-600 hover:bg-red-50 transition-colors whitespace-nowrap"
+              >
+                <LogOut className="h-4 w-4 shrink-0" />
+                <span className="truncate">Keluar ({user?.username})</span>
+              </button>
+            </div>
+          )}
 
           {!isMobile && (
             <button
@@ -354,11 +426,11 @@ export function Layout({ children }: LayoutProps) {
             onClick={() => handleNav('dashboard')}
             className="inline-flex items-center gap-2 text-left shrink-0 whitespace-nowrap focus:outline-none"
           >
-            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#2F80ED] text-white font-bold text-xs">
-              U
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-[#2F80ED] text-white font-bold text-[11px] tracking-tight">
+              FM
             </span>
             <span className="text-sm sm:text-[15px] font-semibold tracking-tight text-white whitespace-nowrap">
-              Ucup Finance
+              Financial Manager Tools
             </span>
           </button>
 
@@ -501,7 +573,7 @@ export function Layout({ children }: LayoutProps) {
             {connectionMode === 'connected' ? (
               <>
                 <Cloud className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-                <span>Terhubung ke Google Sheets</span>
+                <span>{config.spreadsheetName || 'Terhubung ke Google Sheets'}</span>
               </>
             ) : connectionMode === 'connecting' ? (
               <>
@@ -523,9 +595,181 @@ export function Layout({ children }: LayoutProps) {
 
           <span className="hidden xl:inline-block h-4 w-px bg-slate-700" aria-hidden="true" />
 
-          <span className="hidden lg:inline-block px-1 text-xs font-semibold text-slate-200 whitespace-nowrap">
-            Ucup
-          </span>
+          {/* User Account & Multi-Account Switcher Dropdown */}
+          <div ref={accountMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              onClick={() => setAccountMenuOpen((v) => !v)}
+              aria-label="Menu akun dan ganti akun"
+              aria-expanded={accountMenuOpen}
+              className="inline-flex h-8 sm:h-9 items-center gap-2 rounded-md px-2 text-xs font-medium text-slate-200 hover:bg-white/10 hover:text-white transition-colors whitespace-nowrap"
+            >
+              <span className="flex h-6 w-6 items-center justify-center rounded-full bg-slate-700 text-[11px] font-semibold uppercase text-white shrink-0">
+                {(user?.username || 'U').slice(0, 2)}
+              </span>
+              <span className="hidden lg:inline-block max-w-[120px] truncate font-semibold">
+                {user?.username}
+              </span>
+              {sessions.length > 1 && (
+                <span
+                  title={`${sessions.length} akun aktif`}
+                  className="inline-flex items-center gap-0.5 rounded bg-[#2F80ED]/25 border border-[#2F80ED]/50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 tabular-nums"
+                >
+                  <Users className="h-2.5 w-2.5" />
+                  {sessions.length}
+                </span>
+              )}
+              <ChevronDown className="hidden lg:inline-block h-3.5 w-3.5 text-slate-400" />
+            </button>
+
+            {accountMenuOpen && (
+              <div className="absolute right-0 top-full mt-2 w-72 rounded-lg border border-slate-200 bg-white py-1.5 text-slate-800 shadow-xl z-50">
+                {/* Active Account Header */}
+                <div className="px-3.5 py-2.5 border-b border-slate-100 flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#1E2430] text-xs font-semibold uppercase text-white shrink-0">
+                    {(user?.username || 'U').slice(0, 2)}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-xs font-semibold text-slate-900 truncate">
+                        {user?.username}
+                      </p>
+                      <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold text-emerald-700">
+                        <Check className="h-3 w-3" />
+                        Aktif
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-0.5 truncate">
+                      {connectionMode === 'connected'
+                        ? config.spreadsheetName || 'Terhubung ke Google Sheets'
+                        : 'Mode Lokal · Belum ditautkan'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* 1-Click Account Switcher Section */}
+                {otherSessions.length > 0 && (
+                  <div className="py-1.5 border-b border-slate-100">
+                    <p className="px-3.5 py-1 text-[11px] font-semibold text-slate-400">
+                      Ganti Akun (1 Klik)
+                    </p>
+                    <div className="max-h-48 overflow-y-auto">
+                      {otherSessions.map((s) => (
+                        <div
+                          key={s.user.id}
+                          className="flex items-center gap-1 px-2 py-0.5 hover:bg-slate-50 transition-colors"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAccountMenuOpen(false);
+                              void switchAccount(s.user.id);
+                            }}
+                            className="flex flex-1 min-w-0 items-center gap-2.5 rounded px-1.5 py-1.5 text-left"
+                          >
+                            <span className="flex h-7 w-7 items-center justify-center rounded-full bg-slate-600 text-[11px] font-semibold uppercase text-white shrink-0">
+                              {s.user.username.slice(0, 2)}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold text-slate-800 truncate">
+                                {s.user.username}
+                              </p>
+                              <p className="text-[11px] text-slate-500 truncate">
+                                {s.user.spreadsheetConfig.appsScriptUrl
+                                  ? s.user.spreadsheetConfig.spreadsheetName || 'Google Sheets'
+                                  : 'Mode Lokal'}
+                              </p>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => logout(s.user.id)}
+                            title={`Keluar dari ${s.user.username}`}
+                            aria-label={`Keluar dari ${s.user.username}`}
+                            className="rounded p-1.5 text-slate-400 hover:bg-red-50 hover:text-red-600 transition-colors shrink-0"
+                          >
+                            <LogOut className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Add Another Account Action */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    setAddAccountModalOpen(true);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-xs font-semibold text-[#2F80ED] hover:bg-sky-50 transition-colors"
+                >
+                  <UserPlus className="h-3.5 w-3.5 shrink-0" />
+                  <span>Tambah / Masuk Akun Lain</span>
+                </button>
+
+                <div className="my-1 border-t border-slate-100" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    handleNav('settings');
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <User className="h-3.5 w-3.5 text-slate-500" />
+                  <span>Pengaturan Akun & Spreadsheet</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    downloadSpreadsheetTemplateXlsx('starter');
+                    addToast(
+                      'success',
+                      'Template Diunduh',
+                      'File Template_Financial_Manager_Tools_Siap_Pakai.xlsx berhasil diunduh.'
+                    );
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Download className="h-3.5 w-3.5 text-[#2F80ED]" />
+                  <span>Unduh Template Spreadsheet</span>
+                </button>
+
+                <div className="my-1 border-t border-slate-100" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    logout();
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-red-600 hover:bg-red-50"
+                >
+                  <LogOut className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">Keluar ({user?.username})</span>
+                </button>
+
+                {sessions.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      logoutAll();
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3.5 py-2 text-left text-xs font-medium text-red-700 hover:bg-red-50"
+                  >
+                    <Users className="h-3.5 w-3.5 shrink-0" />
+                    <span>Keluar dari Semua Akun ({sessions.length})</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* Mobile Search Toggle */}
           <button
@@ -769,7 +1013,7 @@ export function Layout({ children }: LayoutProps) {
             />
             <div className="relative z-10 flex w-64 max-w-[82vw] flex-col bg-[#F7F8FA] shadow-xl">
               <div className="flex h-14 items-center justify-between bg-[#1E2430] px-4 text-white">
-                <span className="text-sm font-semibold">Ucup Finance</span>
+                <span className="text-sm font-semibold">Financial Manager Tools</span>
                 <button
                   type="button"
                   onClick={() => setMobileMenuOpen(false)}

@@ -51,7 +51,7 @@ function createWelcomeMessage(): ChatMessage {
   return {
     id: 'welcome-msg',
     role: 'assistant',
-    text: 'Halo! Tulis saja transaksi yang ingin dicatat dengan bahasa sehari-hari. Saya akan menganalisa jenis transaksi, nominal, tanggal, serta akun yang sesuai di Ucup Finance agar siap Anda simpan dalam satu klik.',
+    text: 'Halo! Tulis saja transaksi yang ingin dicatat dengan bahasa sehari-hari. Saya akan menganalisa jenis transaksi, nominal, tanggal, serta akun yang sesuai di Financial Manager Tools agar siap Anda simpan dalam satu klik.',
     timestamp: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }),
   };
 }
