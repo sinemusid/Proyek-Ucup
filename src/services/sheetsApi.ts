@@ -1,3 +1,4 @@
+import { getAuthToken } from './authApi';
 import { createStarterTemplateDataset } from '../utils/spreadsheetTemplate';
 import type {
   AccountStatus,
@@ -98,25 +99,84 @@ export function resetLocalDemoData(scopeKey?: string): FinanceDataset {
   return fresh;
 }
 
+async function callSheetsViaServerProxy(
+  config: SheetsApiConfig,
+  action: 'getAllData' | SheetsAction,
+  payload?: unknown
+): Promise<{ status?: string; message?: string; data?: unknown }> {
+  const token = getAuthToken();
+  const response = await fetch('/api/sheets', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'FMT-Web',
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    credentials: 'same-origin',
+    body: JSON.stringify({
+      appsScriptUrl: config.appsScriptUrl.trim(),
+      apiToken: (config.apiToken ?? '').trim(),
+      action,
+      payload,
+    }),
+  });
+
+  const json = (await response.json().catch(() => ({}))) as {
+    status?: string;
+    message?: string;
+    error?: string;
+    data?: unknown;
+  };
+  if (!response.ok) {
+    throw new Error(
+      json.error || json.message || `Gagal menghubungi proxy Google Sheets (HTTP ${response.status}).`
+    );
+  }
+  return json;
+}
+
+function formatBrowserFetchError(err: unknown): Error {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (/load failed|failed to fetch|networkerror/i.test(msg)) {
+    return new Error(
+      'Browser memblokir/gagal mengakses URL Apps Script (kemungkinan akses belum disetel ke "Siapa saja / Anyone", izin script belum disetujui, atau script mengembalikan error HTML).'
+    );
+  }
+  return err instanceof Error ? err : new Error(msg || 'Gagal menghubungi Google Sheets.');
+}
+
 /**
- * Fetch complete FinanceDataset from Google Apps Script Web App API via GET.
+ * Fetch complete FinanceDataset from Google Apps Script Web App API via GET (proxied via /api/sheets when signed in).
  */
 export async function fetchAllDataFromSheets(config: SheetsApiConfig): Promise<FinanceDataset> {
   const baseUrl = config.appsScriptUrl.trim();
   const apiToken = (config.apiToken ?? '').trim();
-  const separator = baseUrl.includes('?') ? '&' : '?';
-  const url = `${baseUrl}${separator}action=getAllData&token=${encodeURIComponent(apiToken)}`;
 
-  const response = await fetch(url, {
-    method: 'GET',
-    redirect: 'follow',
-  });
+  let json: { status?: string; message?: string; data?: Record<string, unknown> };
+  if (getAuthToken() && typeof window !== 'undefined') {
+    const proxied = await callSheetsViaServerProxy(config, 'getAllData');
+    json = proxied as { status?: string; message?: string; data?: Record<string, unknown> };
+  } else {
+    const separator = baseUrl.includes('?') ? '&' : '?';
+    const url = `${baseUrl}${separator}action=getAllData&token=${encodeURIComponent(apiToken)}`;
 
-  if (!response.ok) {
-    throw new Error(`Gagal memuat data dari Google Sheets (HTTP ${response.status}).`);
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method: 'GET',
+        redirect: 'follow',
+      });
+    } catch (err) {
+      throw formatBrowserFetchError(err);
+    }
+
+    if (!response.ok) {
+      throw new Error(`Gagal memuat data dari Google Sheets (HTTP ${response.status}).`);
+    }
+
+    json = await response.json();
   }
 
-  const json = await response.json();
   if (json.status !== 'success' || !json.data) {
     const rawMsg = String(json.message || 'Respons API Google Sheets tidak valid.');
     if (/token tidak valid/i.test(rawMsg)) {
@@ -237,32 +297,43 @@ export async function fetchAllDataFromSheets(config: SheetsApiConfig): Promise<F
 }
 
 /**
- * Send write/update mutation to Google Apps Script using text/plain to prevent CORS preflight.
+ * Send write/update mutation to Google Apps Script (proxied via /api/sheets when signed in).
  */
 export async function postActionToSheets<T = unknown>(
   config: SheetsApiConfig,
   action: SheetsAction,
   payload: T
 ): Promise<{ status: string; message?: string; data?: unknown }> {
-  const apiToken = (config.apiToken ?? '').trim();
-  const response = await fetch(config.appsScriptUrl.trim(), {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'text/plain;charset=utf-8',
-    },
-    redirect: 'follow',
-    body: JSON.stringify({
-      token: apiToken,
-      action,
-      payload,
-    }),
-  });
+  let json: { status?: string; message?: string; data?: unknown };
+  if (getAuthToken() && typeof window !== 'undefined') {
+    json = await callSheetsViaServerProxy(config, action, payload);
+  } else {
+    const apiToken = (config.apiToken ?? '').trim();
+    let response: Response;
+    try {
+      response = await fetch(config.appsScriptUrl.trim(), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'text/plain;charset=utf-8',
+        },
+        redirect: 'follow',
+        body: JSON.stringify({
+          token: apiToken,
+          action,
+          payload,
+        }),
+      });
+    } catch (err) {
+      throw formatBrowserFetchError(err);
+    }
 
-  if (!response.ok) {
-    throw new Error(`Permintaan ke Google Sheets gagal (HTTP ${response.status}).`);
+    if (!response.ok) {
+      throw new Error(`Permintaan ke Google Sheets gagal (HTTP ${response.status}).`);
+    }
+
+    json = await response.json();
   }
 
-  const json = await response.json();
   if (json.status && json.status !== 'success') {
     const rawMsg = String(json.message || 'Google Apps Script mengembalikan error.');
     if (/token tidak valid/i.test(rawMsg)) {
@@ -272,7 +343,11 @@ export async function postActionToSheets<T = unknown>(
     }
     throw new Error(rawMsg);
   }
-  return json;
+  return {
+    status: json.status || 'success',
+    message: json.message,
+    data: json.data,
+  };
 }
 
 /**

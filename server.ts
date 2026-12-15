@@ -9,6 +9,7 @@ import {
   handleAIChatPayload,
   parseJsonBody,
 } from './api/_lib/geminiChat.ts';
+import { handleSheetsProxyRequest } from './api/_lib/sheetsProxy.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,6 +29,20 @@ async function createApp() {
   // Delegate all /api/auth/* routes to the shared handler used by Vercel & Express
   app.all('/api/auth/*', async (req, res) => {
     await handleAuthHttpRequest(
+      {
+        method: req.method,
+        url: req.originalUrl || req.url,
+        ip: req.ip,
+        headers: req.headers,
+        body: req.body,
+      },
+      res
+    );
+  });
+
+  // Server-side proxy for Google Apps Script (avoids Safari/iPadOS CORS & redirect issues)
+  app.all('/api/sheets', async (req, res) => {
+    await handleSheetsProxyRequest(
       {
         method: req.method,
         url: req.originalUrl || req.url,

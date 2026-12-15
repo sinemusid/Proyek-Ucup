@@ -94,7 +94,7 @@ export function resolveAuthSubRoute(req: AuthHttpRequest): string {
   return '';
 }
 
-function parseObjectBody(
+export function parseObjectBody(
   raw: unknown
 ): { ok: true; data: Record<string, unknown> } | { ok: false } {
   if (raw === undefined || raw === null) {
@@ -123,7 +123,7 @@ function parseObjectBody(
   return { ok: false };
 }
 
-function verifyCsrfHeader(req: AuthHttpRequest, res: AuthHttpResponse): boolean {
+export function verifyCsrfHeader(req: AuthHttpRequest, res: AuthHttpResponse): boolean {
   const requestedWith = getHeaderString(req.headers, 'x-requested-with');
   if (requestedWith !== 'FMT-Web') {
     res.status(403).json({ error: 'Permintaan tidak diizinkan.' });

@@ -4,12 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { handleAuthHttpRequest } from '../../api/_lib/authHttp.ts';
+import { signSessionToken } from '../../api/_lib/authService.ts';
 import {
   FAST_FALLBACK_MODEL,
   PRIMARY_GEMINI_MODEL,
   handleAIChatPayload,
   parseJsonBody,
 } from '../../api/_lib/geminiChat.ts';
+import { handleSheetsProxyRequest } from '../../api/_lib/sheetsProxy.ts';
 import authHandler from '../../api/auth.ts';
 import chatHandler from '../../api/ai/chat.ts';
 import healthHandler from '../../api/health.ts';
@@ -406,4 +408,101 @@ test('KV REST persistence preserves accounts across cold starts and clean logins
   const loginBody = loginMock.jsonBody as { user?: { username: string } };
   assert.equal(loginBody.user?.username, 'UcupPersist');
 });
+
+test('Vercel /api/sheets proxy enforces auth/CSRF, blocks non-Apps-Script hosts, follows Google 302 redirects, and diagnoses login redirects', async () => {
+  const secret = 'sheets-proxy-test-secret-32-bytes!';
+  const token = signSessionToken({ id: 'usr_1', username: 'Ucup' }, secret);
+
+  // 1. Missing CSRF header -> 403
+  const csrfMock = createMockRes();
+  await handleSheetsProxyRequest(
+    {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}` },
+      body: { appsScriptUrl: 'https://script.google.com/macros/s/abc/exec', action: 'getAllData' },
+    },
+    csrfMock.res,
+    { sessionSecret: secret }
+  );
+  assert.equal(csrfMock.statusCode, 403);
+
+  // 2. Non-Apps-Script host (SSRF protection) -> 400
+  const ssrfMock = createMockRes();
+  await handleSheetsProxyRequest(
+    {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'x-requested-with': 'FMT-Web' },
+      body: { appsScriptUrl: 'https://evil.example.com/exec', action: 'getAllData' },
+    },
+    ssrfMock.res,
+    { sessionSecret: secret }
+  );
+  assert.equal(ssrfMock.statusCode, 400);
+
+  // 3. Google 302 redirect to script.googleusercontent.com succeeds
+  const redirectMock = createMockRes();
+  const calls: Array<{ url: string; method: string }> = [];
+  await handleSheetsProxyRequest(
+    {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'x-requested-with': 'FMT-Web' },
+      body: {
+        appsScriptUrl: 'https://script.google.com/macros/s/AKfycbTest/exec',
+        apiToken: '150505',
+        action: 'addDeposit',
+        payload: { total: 50000 },
+      },
+    },
+    redirectMock.res,
+    {
+      sessionSecret: secret,
+      fetchFn: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method || 'GET';
+        calls.push({ url, method });
+        if (url.startsWith('https://script.google.com/')) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://script.googleusercontent.com/macros/echo?user_content_key=123' },
+          });
+        }
+        return new Response(JSON.stringify({ status: 'success', action: 'addDeposit' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch,
+    }
+  );
+  assert.equal(redirectMock.statusCode, 200);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ['POST', 'GET']
+  );
+
+  // 4. Redirect to accounts.google.com returns clear "Siapa saja (Anyone)" guidance
+  const loginRedirectMock = createMockRes();
+  await handleSheetsProxyRequest(
+    {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'x-requested-with': 'FMT-Web' },
+      body: {
+        appsScriptUrl: 'https://script.google.com/macros/s/AKfycbPrivate/exec',
+        apiToken: '150505',
+        action: 'getAllData',
+      },
+    },
+    loginRedirectMock.res,
+    {
+      sessionSecret: secret,
+      fetchFn: (async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://accounts.google.com/ServiceLogin?continue=...' },
+        })) as typeof fetch,
+    }
+  );
+  assert.equal(loginRedirectMock.statusCode, 502);
+  assert.match(String((loginRedirectMock.jsonBody as { error?: string }).error), /Siapa saja/i);
+});
+
 
