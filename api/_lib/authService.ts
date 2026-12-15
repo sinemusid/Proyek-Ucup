@@ -59,6 +59,8 @@ export interface AuthServiceResult<T = Record<string, unknown>> {
 export interface AuthServiceOptions {
   storePath?: string;
   sessionSecret?: string;
+  kvConfig?: { url: string; token: string } | null;
+  fetchFn?: typeof fetch;
 }
 
 interface AccountStoreSchema {
@@ -901,9 +903,15 @@ export function buildAccountBackupSetCookieHeader(cookieValue: string | null): s
 // Optional Upstash Redis / Vercel KV REST Sync (Zero Extra Dependencies)
 // ============================================================================
 
-function getKvRestConfig(): { url: string; token: string } | null {
-  const rawUrl = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || '').trim();
+function getKvRestConfig(override?: { url: string; token: string } | null): { url: string; token: string } | null {
+  const rawUrl = (
+    override?.url ||
+    process.env.KV_REST_API_URL ||
+    process.env.UPSTASH_REDIS_REST_URL ||
+    ''
+  ).trim();
   const rawToken = (
+    override?.token ||
     process.env.KV_REST_API_TOKEN ||
     process.env.UPSTASH_REDIS_REST_TOKEN ||
     ''
@@ -920,18 +928,35 @@ function getKvRestConfig(): { url: string; token: string } | null {
   }
 }
 
+function parseKvStoreResult(rawResult: unknown): Partial<AccountStoreSchema> | null {
+  let current: unknown = rawResult;
+  for (let i = 0; i < 2 && typeof current === 'string'; i++) {
+    try {
+      current = JSON.parse(current) as unknown;
+    } catch {
+      return null;
+    }
+  }
+  if (!current || typeof current !== 'object' || Array.isArray(current)) {
+    return null;
+  }
+  return current as Partial<AccountStoreSchema>;
+}
+
 export async function syncStoreFromKvIfConfigured(options: AuthServiceOptions = {}): Promise<void> {
-  const kv = getKvRestConfig();
+  if (options.kvConfig === null) return;
+  const kv = getKvRestConfig(options.kvConfig);
   if (!kv) return;
+  const doFetch = options.fetchFn ?? fetch;
   try {
-    const res = await fetch(`${kv.url}/get/${encodeURIComponent(KV_ACCOUNTS_KEY)}`, {
+    const res = await doFetch(`${kv.url}/get/${encodeURIComponent(KV_ACCOUNTS_KEY)}`, {
       method: 'GET',
       headers: { Authorization: `Bearer ${kv.token}` },
     });
     if (!res.ok) return;
-    const payload = (await res.json()) as { result?: string | null };
-    if (!payload.result || typeof payload.result !== 'string') return;
-    const parsed = JSON.parse(payload.result) as Partial<AccountStoreSchema>;
+    const payload = (await res.json()) as { result?: unknown };
+    if (!payload || payload.result === null || payload.result === undefined) return;
+    const parsed = parseKvStoreResult(payload.result);
     if (!parsed || !Array.isArray(parsed.users)) return;
 
     const storePath = getStorePath(options.storePath);
@@ -951,18 +976,21 @@ export async function syncStoreFromKvIfConfigured(options: AuthServiceOptions = 
 }
 
 export async function persistStoreToKvIfConfigured(options: AuthServiceOptions = {}): Promise<void> {
-  const kv = getKvRestConfig();
+  if (options.kvConfig === null) return;
+  const kv = getKvRestConfig(options.kvConfig);
   if (!kv) return;
+  const doFetch = options.fetchFn ?? fetch;
   try {
     const storePath = getStorePath(options.storePath);
     const store = readStoreSync(storePath);
-    await fetch(`${kv.url}/set/${encodeURIComponent(KV_ACCOUNTS_KEY)}`, {
+    // Use Upstash Redis / Vercel KV REST command-in-body format: ["SET", key, jsonString]
+    await doFetch(kv.url, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${kv.token}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(JSON.stringify(store)),
+      body: JSON.stringify(['SET', KV_ACCOUNTS_KEY, JSON.stringify(store)]),
     });
   } catch {
     // Non-fatal

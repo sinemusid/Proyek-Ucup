@@ -88,8 +88,9 @@ test('handleAIChatPayload returns 503 when GEMINI_API_KEY is missing', async () 
   assert.match(String(res.body.error), /GEMINI_API_KEY/);
 });
 
-test('handleAIChatPayload retries and falls back to FAST_FALLBACK_MODEL on transient 503', async () => {
+test('handleAIChatPayload retries PRIMARY_GEMINI_MODEL on transient 503 errors', async () => {
   const calledModels: string[] = [];
+  let attemptCount = 0;
   const res = await handleAIChatPayload(
     {
       message: 'beli kopi 25rb pakai Cash',
@@ -99,7 +100,8 @@ test('handleAIChatPayload retries and falls back to FAST_FALLBACK_MODEL on trans
       sleepFn: async () => {},
       sendChatTurn: async ({ model }) => {
         calledModels.push(model);
-        if (model === PRIMARY_GEMINI_MODEL) {
+        attemptCount += 1;
+        if (attemptCount < 3) {
           throw new Error('503 UNAVAILABLE: high demand');
         }
         return JSON.stringify({
@@ -122,7 +124,7 @@ test('handleAIChatPayload retries and falls back to FAST_FALLBACK_MODEL on trans
 
   assert.deepEqual(calledModels, [PRIMARY_GEMINI_MODEL, PRIMARY_GEMINI_MODEL, FAST_FALLBACK_MODEL]);
   assert.equal(res.status, 200);
-  assert.equal(res.body.model, FAST_FALLBACK_MODEL);
+  assert.equal(res.body.model, PRIMARY_GEMINI_MODEL);
   assert.equal(Array.isArray(res.body.transactions), true);
   assert.equal((res.body.transactions as unknown[]).length, 1);
 });
@@ -337,5 +339,71 @@ test('Vercel /api/auth handler supports register, multi-account switch, spreadsh
   assert.equal(logoutAllMock.statusCode, 200);
   cookieHeader = mergeCookieJar(jar, logoutAllMock.headers['set-cookie']);
   assert.equal(jar.size, 0);
+});
+
+test('KV REST persistence preserves accounts across cold starts and clean logins without cookies', async () => {
+  const storePathA = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fmt-kv-a-')), 'accounts.json');
+  const storePathB = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'fmt-kv-b-')), 'accounts.json');
+  const secret = 'kv-persistence-test-secret-32-bytes!';
+  const kvStore = new Map<string, string>();
+
+  const mockKvFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const method = (init?.method || 'GET').toUpperCase();
+    if (method === 'GET' && url.includes('/get/')) {
+      const key = decodeURIComponent(url.split('/get/')[1] || '');
+      const val = kvStore.get(key) ?? null;
+      return new Response(JSON.stringify({ result: val }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (method === 'POST' && init?.body) {
+      const parsed = JSON.parse(String(init.body)) as [string, string, string];
+      if (parsed[0] === 'SET') {
+        kvStore.set(parsed[1], parsed[2]);
+        return new Response(JSON.stringify({ result: 'OK' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+    }
+    return new Response(JSON.stringify({ error: 'unexpected' }), { status: 400 });
+  }) as typeof fetch;
+
+  const kvConfig = { url: 'https://example-redis.upstash.io', token: 'kv-test-token' };
+
+  // 1. Register on instance A
+  const regMock = createMockRes();
+  await handleAuthHttpRequest(
+    {
+      method: 'POST',
+      url: '/api/auth?__route=register',
+      query: { __route: 'register' },
+      headers: {},
+      body: { username: 'UcupPersist', password: 'Password123!' },
+    },
+    regMock.res,
+    { storePath: storePathA, sessionSecret: secret, kvConfig, fetchFn: mockKvFetch }
+  );
+  assert.equal(regMock.statusCode, 201);
+  assert.equal(kvStore.size, 1);
+
+  // 2. Simulate brand-new cold-started instance B & fresh browser (no cookies) logging in later
+  const loginMock = createMockRes();
+  await handleAuthHttpRequest(
+    {
+      method: 'POST',
+      url: '/api/auth?__route=login',
+      query: { __route: 'login' },
+      headers: {},
+      body: { username: 'UcupPersist', password: 'Password123!' },
+    },
+    loginMock.res,
+    { storePath: storePathB, sessionSecret: secret, kvConfig, fetchFn: mockKvFetch }
+  );
+  assert.equal(loginMock.statusCode, 200);
+  const loginBody = loginMock.jsonBody as { user?: { username: string } };
+  assert.equal(loginBody.user?.username, 'UcupPersist');
 });
 

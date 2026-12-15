@@ -1,7 +1,7 @@
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 
-export const PRIMARY_GEMINI_MODEL = 'gemini-4-hydrogen';
-export const FAST_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
+export const PRIMARY_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+export const FAST_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 
 export interface ChatHistoryTurn {
   role: 'user' | 'model';
@@ -335,7 +335,7 @@ export async function handleAIChatPayload(
           responseMimeType: 'application/json',
           responseSchema: TRANSACTION_RESPONSE_SCHEMA,
           thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+            thinkingLevel: ThinkingLevel.MINIMAL,
           },
         },
       });
@@ -362,11 +362,11 @@ export async function handleAIChatPayload(
   const systemInstruction = buildSystemInstruction(body.context ?? {});
   const sleepFn = options.sleepFn ?? defaultSleep;
 
-  // Try primary model first, then fast fallback model on transient 503/high-demand or unavailable model errors
+  // Retry on transient 503/high-demand errors using gemini-3.5-flash-lite
   const attempts: Array<{ model: string; delayMs: number }> = [
     { model: PRIMARY_GEMINI_MODEL, delayMs: 0 },
     { model: PRIMARY_GEMINI_MODEL, delayMs: 500 },
-    { model: FAST_FALLBACK_MODEL, delayMs: 300 },
+    { model: PRIMARY_GEMINI_MODEL, delayMs: 800 },
   ];
 
   let lastError: unknown = null;

@@ -103,8 +103,9 @@ export function resetLocalDemoData(scopeKey?: string): FinanceDataset {
  */
 export async function fetchAllDataFromSheets(config: SheetsApiConfig): Promise<FinanceDataset> {
   const baseUrl = config.appsScriptUrl.trim();
+  const apiToken = (config.apiToken ?? '').trim();
   const separator = baseUrl.includes('?') ? '&' : '?';
-  const url = `${baseUrl}${separator}action=getAllData&token=${encodeURIComponent(config.apiToken)}`;
+  const url = `${baseUrl}${separator}action=getAllData&token=${encodeURIComponent(apiToken)}`;
 
   const response = await fetch(url, {
     method: 'GET',
@@ -117,7 +118,13 @@ export async function fetchAllDataFromSheets(config: SheetsApiConfig): Promise<F
 
   const json = await response.json();
   if (json.status !== 'success' || !json.data) {
-    throw new Error(json.message || 'Respons API Google Sheets tidak valid.');
+    const rawMsg = String(json.message || 'Respons API Google Sheets tidak valid.');
+    if (/token tidak valid/i.test(rawMsg)) {
+      throw new Error(
+        `${rawMsg}. Jika API_TOKEN di Code.gs sudah sama, buka Apps Script lalu klik Terapkan → Kelola deployment → Edit → pilih "Versi baru" → Terapkan.`
+      );
+    }
+    throw new Error(rawMsg);
   }
 
   const d = json.data;
@@ -237,6 +244,7 @@ export async function postActionToSheets<T = unknown>(
   action: SheetsAction,
   payload: T
 ): Promise<{ status: string; message?: string; data?: unknown }> {
+  const apiToken = (config.apiToken ?? '').trim();
   const response = await fetch(config.appsScriptUrl.trim(), {
     method: 'POST',
     headers: {
@@ -244,7 +252,7 @@ export async function postActionToSheets<T = unknown>(
     },
     redirect: 'follow',
     body: JSON.stringify({
-      token: config.apiToken,
+      token: apiToken,
       action,
       payload,
     }),
@@ -256,7 +264,13 @@ export async function postActionToSheets<T = unknown>(
 
   const json = await response.json();
   if (json.status && json.status !== 'success') {
-    throw new Error(json.message || 'Google Apps Script mengembalikan error.');
+    const rawMsg = String(json.message || 'Google Apps Script mengembalikan error.');
+    if (/token tidak valid/i.test(rawMsg)) {
+      throw new Error(
+        `${rawMsg}. Jika API_TOKEN di Code.gs sudah sama, klik Terapkan → Kelola deployment → Edit → "Versi baru" → Terapkan di Apps Script.`
+      );
+    }
+    throw new Error(rawMsg);
   }
   return json;
 }
@@ -587,11 +601,13 @@ export const APPS_SCRIPT_TEMPLATE = `// ========================================
 // 1. Unggah file Template_Financial_Manager_Tools.xlsx ke Google Drive, lalu
 //    buka dengan Google Sheets dan simpan sebagai Google Spreadsheet.
 // 2. Buka Ekstensi -> Apps Script, tempel seluruh kode ini ke Code.gs.
-// 3. Ganti API_TOKEN di bawah dengan token rahasia Anda sendiri.
+// 3. Ganti API_TOKEN di bawah dengan token rahasia Anda sendiri, lalu Simpan (Ctrl/Cmd+S).
 // 4. Klik Terapkan (Deploy) -> Deployment baru -> Aplikasi Web:
 //    - Jalankan sebagai: Saya (Me)
 //    - Yang memiliki akses: Siapa saja (Anyone)
 // 5. Salin URL Web App (/exec) dan API_TOKEN ke Pengaturan -> Integrasi Google Sheets.
+// Catatan: Jika Anda mengubah API_TOKEN setelah deploy, WAJIB pilih
+//          Terapkan -> Kelola deployment -> Edit -> Versi baru -> Terapkan.
 
 const API_TOKEN = "GANTI_DENGAN_TOKEN_RAHASIA_ANDA";
 
@@ -606,7 +622,9 @@ const TABS = {
 };
 
 function doGet(e) {
-  if (API_TOKEN && (!e || !e.parameter || e.parameter.token !== API_TOKEN)) {
+  const expectedToken = String(API_TOKEN || "").trim();
+  const providedToken = e && e.parameter && e.parameter.token !== undefined ? String(e.parameter.token).trim() : "";
+  if (expectedToken && providedToken !== expectedToken) {
     return jsonResponse({ status: "error", message: "Token tidak valid" });
   }
   if (e && e.parameter && e.parameter.action === "getAllData") {
@@ -630,7 +648,9 @@ function doGet(e) {
 function doPost(e) {
   try {
     const body = JSON.parse(e.postData.contents);
-    if (API_TOKEN && body.token !== API_TOKEN) {
+    const expectedToken = String(API_TOKEN || "").trim();
+    const providedToken = body && body.token !== undefined ? String(body.token).trim() : "";
+    if (expectedToken && providedToken !== expectedToken) {
       return jsonResponse({ status: "error", message: "Token tidak valid" });
     }
     const ss = SpreadsheetApp.getActiveSpreadsheet();

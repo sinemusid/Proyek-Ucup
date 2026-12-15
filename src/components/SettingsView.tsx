@@ -465,7 +465,7 @@ export function SettingsView() {
                 {
                   step: '3',
                   title: 'Deploy Web App',
-                  desc: 'Klik Terapkan → Deployment baru → Aplikasi Web (Jalankan sebagai: Saya, Akses: Siapa saja) dan salin URL /exec.',
+                  desc: 'Simpan script, lalu klik Terapkan → Deployment baru → Aplikasi Web (Saya, Siapa saja). Jika mengubah token nanti, pilih Edit → Versi baru.',
                 },
                 {
                   step: '4',
@@ -557,7 +557,7 @@ export function SettingsView() {
                   </button>
                 </div>
                 <p className="text-[11px] text-slate-500 mt-1">
-                  Dikirim pada setiap permintaan sinkronisasi GET & POST (`text/plain`) ke Web App Google Sheets Anda.
+                  Harus sama persis dengan <span className="font-mono">API_TOKEN</span> pada versi Web App yang terakhir di-deploy (simpan &amp; terapkan sebagai <span className="font-medium text-slate-700">Versi baru</span> jika baru mengubah token di Apps Script).
                 </p>
               </div>
 
