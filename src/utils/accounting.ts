@@ -9,6 +9,7 @@ import type {
   ReportFilter,
 } from '../types/finance';
 import { formatMonthShortID, parseISODate, toISODate } from './formatters';
+import { sanitizeProofUrl } from './proofLink';
 import { compareSameDayChronological, type TransactionOrderMap } from './transactionOrder';
 
 export interface LedgerEntry {
@@ -25,6 +26,7 @@ export interface LedgerEntry {
   deposit: number; // Debit for asset accounts (money in)
   withdrawal: number; // Credit for asset accounts (money out)
   runningBalance: number;
+  proofUrl?: string;
 }
 
 export interface GeneralLedgerEntry {
@@ -37,6 +39,7 @@ export interface GeneralLedgerEntry {
   debit: number;
   credit: number;
   runningBalance: number;
+  proofUrl?: string;
 }
 
 export interface ReportLineItem {
@@ -141,6 +144,7 @@ export interface DashboardRecentTransaction {
   subtitle: string;
   accountName: string;
   amount: number; // positive for deposit, negative for expense, neutral for transfer
+  proofUrl?: string;
 }
 
 // Helper: Normalize account lookup map
@@ -430,6 +434,7 @@ export function getBankAccountLedger(
         status: 'Manual',
         deposit: Number(dep.total) || 0,
         withdrawal: 0,
+        proofUrl: sanitizeProofUrl(dep.proofUrl) || undefined,
         sortOrder: 1,
       });
     }
@@ -450,6 +455,7 @@ export function getBankAccountLedger(
         status: 'Manual',
         deposit: 0,
         withdrawal: Number(exp.expenseAmount) || 0,
+        proofUrl: sanitizeProofUrl(exp.proofUrl) || undefined,
         sortOrder: 2,
       });
     }
@@ -470,6 +476,7 @@ export function getBankAccountLedger(
         status: 'Manual',
         deposit: Number(tr.total) || 0,
         withdrawal: 0,
+        proofUrl: sanitizeProofUrl(tr.proofUrl) || undefined,
         sortOrder: 3,
       });
     }
@@ -487,6 +494,7 @@ export function getBankAccountLedger(
         status: 'Manual',
         deposit: 0,
         withdrawal: Number(tr.total) || 0,
+        proofUrl: sanitizeProofUrl(tr.proofUrl) || undefined,
         sortOrder: 4,
       });
     }
@@ -507,6 +515,7 @@ export function getBankAccountLedger(
         status: 'Diterbitkan',
         deposit: Number(jl.debit) || 0,
         withdrawal: Number(jl.credit) || 0,
+        proofUrl: sanitizeProofUrl(jl.proofUrl) || undefined,
         sortOrder: 5,
       });
     }
@@ -1446,6 +1455,7 @@ export function getGeneralLedgerForAccount(
 
   for (const dep of dataset.deposits) {
     const amt = Number(dep.total) || 0;
+    const proof = sanitizeProofUrl(dep.proofUrl) || undefined;
     if (dep.toAccount === accountName) {
       allEntries.push({
         id: `gl-dep-to-${dep.rowIndex}`,
@@ -1456,6 +1466,7 @@ export function getGeneralLedgerForAccount(
         description: dep.description || `Setoran dari ${dep.fromAccount}`,
         debit: amt,
         credit: 0,
+        proofUrl: proof,
       });
     }
     if (dep.fromAccount === accountName) {
@@ -1468,12 +1479,14 @@ export function getGeneralLedgerForAccount(
         description: dep.description || `Setoran ke ${dep.toAccount}`,
         debit: 0,
         credit: amt,
+        proofUrl: proof,
       });
     }
   }
 
   for (const exp of dataset.expenses) {
     const amt = Number(exp.expenseAmount) || 0;
+    const proof = sanitizeProofUrl(exp.proofUrl) || undefined;
     if (exp.expenseAccount === accountName) {
       allEntries.push({
         id: `gl-exp-acc-${exp.rowIndex}`,
@@ -1484,6 +1497,7 @@ export function getGeneralLedgerForAccount(
         description: exp.expenseDescription || exp.expenseAccount,
         debit: amt,
         credit: 0,
+        proofUrl: proof,
       });
     }
     if (exp.paidThrough === accountName) {
@@ -1496,12 +1510,14 @@ export function getGeneralLedgerForAccount(
         description: exp.expenseDescription || exp.expenseAccount,
         debit: 0,
         credit: amt,
+        proofUrl: proof,
       });
     }
   }
 
   for (const tr of dataset.transfers) {
     const amt = Number(tr.total) || 0;
+    const proof = sanitizeProofUrl(tr.proofUrl) || undefined;
     if (tr.toAccount === accountName) {
       allEntries.push({
         id: `gl-tr-to-${tr.rowIndex}`,
@@ -1512,6 +1528,7 @@ export function getGeneralLedgerForAccount(
         description: tr.description || `Transfer dari ${tr.fromAccount}`,
         debit: amt,
         credit: 0,
+        proofUrl: proof,
       });
     }
     if (tr.fromAccount === accountName) {
@@ -1524,6 +1541,7 @@ export function getGeneralLedgerForAccount(
         description: tr.description || `Transfer ke ${tr.toAccount}`,
         debit: 0,
         credit: amt,
+        proofUrl: proof,
       });
     }
   }
@@ -1540,6 +1558,7 @@ export function getGeneralLedgerForAccount(
         description: jl.lineDescription || jl.notes || 'Jurnal Manual',
         debit: Number(jl.debit) || 0,
         credit: Number(jl.credit) || 0,
+        proofUrl: sanitizeProofUrl(jl.proofUrl) || undefined,
       });
     }
   }
@@ -1972,6 +1991,7 @@ export function getDashboardMetrics(
         subtitle: `${d.fromAccount} → ${d.toAccount}`,
         accountName: d.toAccount,
         amount: Number(d.total) || 0,
+        proofUrl: sanitizeProofUrl(d.proofUrl) || undefined,
       })),
     ...dataset.expenses
       .filter((e) => inDateRange(e.expenseDate, period.startDate, period.endDate))
@@ -1986,6 +2006,7 @@ export function getDashboardMetrics(
         subtitle: `${e.expenseAccount} · ${e.paidThrough}`,
         accountName: e.paidThrough,
         amount: -(Number(e.expenseAmount) || 0),
+        proofUrl: sanitizeProofUrl(e.proofUrl) || undefined,
       })),
     ...dataset.transfers
       .filter((t) => inDateRange(t.transactionDate, period.startDate, period.endDate))
@@ -2000,6 +2021,7 @@ export function getDashboardMetrics(
         subtitle: `${t.fromAccount} → ${t.toAccount}`,
         accountName: t.fromAccount,
         amount: Number(t.total) || 0,
+        proofUrl: sanitizeProofUrl(t.proofUrl) || undefined,
       })),
   ];
 

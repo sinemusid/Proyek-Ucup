@@ -370,6 +370,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             paidThrough: payload.paidThrough,
             vendor: payload.vendor,
             reference: payload.reference,
+            proofUrl: payload.proofUrl,
             items: [
               {
                 expenseAccount: payload.expenseAccount,
@@ -446,6 +447,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             reference: payload.reference,
             description: payload.description,
             total: payload.total,
+            proofUrl: payload.proofUrl,
           } satisfies AddDepositPayload);
           await postActionToSheets(config, 'deleteRow', {
             sheetKey: 'deposits',
@@ -514,6 +516,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             reference: payload.reference,
             description: payload.description,
             total: payload.total,
+            proofUrl: payload.proofUrl,
           } satisfies AddTransferPayload);
           await postActionToSheets(config, 'deleteRow', {
             sheetKey: 'transfers',
@@ -582,6 +585,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             notes: payload.notes,
             reportingMethod: payload.reportingMethod,
             status: payload.status,
+            proofUrl: payload.proofUrl,
             lines: payload.lines,
           } satisfies AddJournalPayload);
           await postActionToSheets(config, 'deleteRow', {
@@ -637,6 +641,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             paidThrough: exp.paidThrough,
             vendor: exp.vendor,
             reference: exp.reference,
+            proofUrl: exp.proofUrl,
             expenseAccount: exp.expenseAccount,
             expenseDescription: exp.expenseDescription,
             expenseAmount: exp.expenseAmount,
@@ -655,6 +660,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             reference: dep.reference,
             description: dep.description,
             total: dep.total,
+            proofUrl: dep.proofUrl,
           });
         }
       } else if (sourceKey.startsWith('tr-')) {
@@ -669,6 +675,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             reference: tr.reference,
             description: tr.description,
             total: tr.total,
+            proofUrl: tr.proofUrl,
           });
         }
       } else if (sourceKey.startsWith('jrn-')) {
@@ -676,6 +683,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
         const lines = dataset.journals.filter((j) => j.journalId === journalId);
         if (lines.length > 0) {
           const head = lines[0];
+          const groupProofUrl = lines.find((l) => l.proofUrl)?.proofUrl ?? '';
           ok = await updateJournal({
             journalId,
             journalNumber: head.journalNumber,
@@ -686,6 +694,7 @@ export function FinanceProvider({ children }: { children: React.ReactNode }) {
             notes: head.notes,
             reportingMethod: (head.reportingMethod as UpdateJournalPayload['reportingMethod']) || 'Akrual maupun Kas',
             status: head.status,
+            proofUrl: groupProofUrl,
             lines: lines.map((l) => ({
               accountName: l.accountName,
               lineDescription: l.lineDescription,

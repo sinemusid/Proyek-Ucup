@@ -599,7 +599,7 @@ export function buildTemplateSheets(mode: TemplateMode): SheetDefinition[] {
       [
         '5. Tautkan di Akun',
         'Buka Pengaturan -> Integrasi Google Sheets di Financial Manager Tools, masukkan URL Web App dan Token API Anda, lalu klik Simpan & Sinkronkan.',
-        'Setiap akun di Financial Manager Tools menyimpan tautan spreadsheet pribadinya masing-masing.',
+        'Setiap akun di Financial Manager Tools menyimpan tautan spreadsheet pribadinya masing-masing. Kolom proofUrl menyimpan link bukti pembayaran (http/https).',
       ],
     ],
   };
@@ -669,6 +669,7 @@ export function buildTemplateSheets(mode: TemplateMode): SheetDefinition[] {
       'description',
       'paymentMode',
       'total',
+      'proofUrl',
     ],
     rows: dataset.deposits.map((d) => [
       d.transactionDate,
@@ -679,6 +680,7 @@ export function buildTemplateSheets(mode: TemplateMode): SheetDefinition[] {
       d.description,
       d.paymentMode,
       d.total,
+      d.proofUrl ?? '',
     ]),
   };
 
@@ -694,6 +696,7 @@ export function buildTemplateSheets(mode: TemplateMode): SheetDefinition[] {
       'expenseAmount',
       'total',
       'reference',
+      'proofUrl',
     ],
     rows: dataset.expenses.map((e) => [
       e.expenseDate,
@@ -705,6 +708,7 @@ export function buildTemplateSheets(mode: TemplateMode): SheetDefinition[] {
       e.expenseAmount,
       e.total,
       e.reference,
+      e.proofUrl ?? '',
     ]),
   };
 
@@ -718,6 +722,7 @@ export function buildTemplateSheets(mode: TemplateMode): SheetDefinition[] {
       'reference',
       'description',
       'total',
+      'proofUrl',
     ],
     rows: dataset.transfers.map((t) => [
       t.transactionDate,
@@ -727,6 +732,7 @@ export function buildTemplateSheets(mode: TemplateMode): SheetDefinition[] {
       t.reference,
       t.description,
       t.total,
+      t.proofUrl ?? '',
     ]),
   };
 
@@ -746,6 +752,7 @@ export function buildTemplateSheets(mode: TemplateMode): SheetDefinition[] {
       'lineDescription',
       'debit',
       'credit',
+      'proofUrl',
     ],
     rows: dataset.journals.map((j) => [
       j.journalId,
@@ -761,6 +768,7 @@ export function buildTemplateSheets(mode: TemplateMode): SheetDefinition[] {
       j.lineDescription,
       j.debit,
       j.credit,
+      j.proofUrl ?? '',
     ]),
   };
 

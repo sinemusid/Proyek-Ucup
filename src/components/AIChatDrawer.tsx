@@ -6,6 +6,7 @@ import {
   ArrowUpRight,
   Check,
   CheckCircle2,
+  ExternalLink,
   FileText,
   Loader2,
   MessageSquareText,
@@ -28,6 +29,7 @@ import {
 } from '../utils/aiTransaction';
 import { getEligibleTransferAccounts } from '../utils/accounting';
 import { formatDateID, formatIDR, getTodayISO } from '../utils/formatters';
+import { isSafeProofUrl } from '../utils/proofLink';
 
 interface ChatMessage {
   id: string;
@@ -615,6 +617,21 @@ export function AIChatDrawer() {
                                     </div>
                                   </div>
                                 )}
+
+                                {draft.proofUrl && isSafeProofUrl(draft.proofUrl) && (
+                                  <div className="flex justify-between gap-2 pt-0.5">
+                                    <span className="text-slate-500 shrink-0">Bukti Pembayaran</span>
+                                    <a
+                                      href={draft.proofUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-medium text-[#2F80ED] hover:underline whitespace-nowrap"
+                                    >
+                                      <span>Lihat Bukti</span>
+                                      <ExternalLink className="h-3 w-3 shrink-0" />
+                                    </a>
+                                  </div>
+                                )}
                               </div>
                             )}
 
@@ -900,6 +917,24 @@ export function AIChatDrawer() {
                                     />
                                   </div>
                                 )}
+
+                                <div className="min-w-0">
+                                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                                    Link Bukti Pembayaran (Opsional)
+                                  </label>
+                                  <input
+                                    type="url"
+                                    placeholder="https://drive.google.com/... atau link struk"
+                                    value={draft.proofUrl ?? ''}
+                                    onChange={(e) =>
+                                      updateDraftInMessage(msg.id, draft.id, (cur) => ({
+                                        ...cur,
+                                        proofUrl: e.target.value,
+                                      }))
+                                    }
+                                    className={inputClasses}
+                                  />
+                                </div>
                               </div>
                             )}
 

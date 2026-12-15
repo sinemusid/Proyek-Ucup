@@ -1,4 +1,5 @@
 import { getAuthToken } from './authApi';
+import { sanitizeProofUrl } from '../utils/proofLink';
 import { createStarterTemplateDataset } from '../utils/spreadsheetTemplate';
 import type {
   AccountStatus,
@@ -215,6 +216,7 @@ export async function fetchAllDataFromSheets(config: SheetsApiConfig): Promise<F
           description: str(item.description),
           paymentMode: str(item.paymentMode),
           total: Number(item.total) || 0,
+          proofUrl: sanitizeProofUrl(str(item.proofUrl)),
         }))
       : [],
     expenses: Array.isArray(d.expenses)
@@ -229,6 +231,7 @@ export async function fetchAllDataFromSheets(config: SheetsApiConfig): Promise<F
           expenseAmount: Number(item.expenseAmount) || 0,
           total: Number(item.total) || 0,
           reference: str(item.reference),
+          proofUrl: sanitizeProofUrl(str(item.proofUrl)),
         }))
       : [],
     transfers: Array.isArray(d.transfers)
@@ -241,6 +244,7 @@ export async function fetchAllDataFromSheets(config: SheetsApiConfig): Promise<F
           reference: str(item.reference),
           description: str(item.description),
           total: Number(item.total) || 0,
+          proofUrl: sanitizeProofUrl(str(item.proofUrl)),
         }))
       : [],
     journals: Array.isArray(d.journals)
@@ -259,6 +263,7 @@ export async function fetchAllDataFromSheets(config: SheetsApiConfig): Promise<F
           lineDescription: str(item.lineDescription),
           debit: Number(item.debit) || 0,
           credit: Number(item.credit) || 0,
+          proofUrl: sanitizeProofUrl(str(item.proofUrl)),
         }))
       : [],
     bankDetails: Array.isArray(d.bankDetails)
@@ -377,6 +382,7 @@ export function applyLocalMutation(
       const nextEntry =
         next.expenses.reduce((max, e) => Math.max(max, e.entryNumber), 0) + 1;
       const grandTotal = p.items.reduce((s, it) => s + (Number(it.expenseAmount) || 0), 0);
+      const proofUrl = sanitizeProofUrl(p.proofUrl);
 
       p.items.forEach((it, idx) => {
         next.expenses.push({
@@ -390,6 +396,7 @@ export function applyLocalMutation(
           expenseAmount: Number(it.expenseAmount) || 0,
           total: grandTotal,
           reference: p.reference,
+          proofUrl,
         });
       });
       break;
@@ -406,6 +413,7 @@ export function applyLocalMutation(
           paidThrough: p.paidThrough,
           vendor: p.vendor,
           reference: p.reference,
+          proofUrl: sanitizeProofUrl(p.proofUrl),
           expenseAccount: p.expenseAccount,
           expenseDescription: p.expenseDescription,
           expenseAmount: Number(p.expenseAmount) || 0,
@@ -437,6 +445,7 @@ export function applyLocalMutation(
         description: p.description,
         paymentMode: p.paymentMode,
         total: Number(p.total) || 0,
+        proofUrl: sanitizeProofUrl(p.proofUrl),
       });
       break;
     }
@@ -454,6 +463,7 @@ export function applyLocalMutation(
           reference: p.reference,
           description: p.description,
           total: Number(p.total) || 0,
+          proofUrl: sanitizeProofUrl(p.proofUrl),
         };
       }
       break;
@@ -471,6 +481,7 @@ export function applyLocalMutation(
         reference: p.reference,
         description: p.description,
         total: Number(p.total) || 0,
+        proofUrl: sanitizeProofUrl(p.proofUrl),
       });
       break;
     }
@@ -487,6 +498,7 @@ export function applyLocalMutation(
           reference: p.reference,
           description: p.description,
           total: Number(p.total) || 0,
+          proofUrl: sanitizeProofUrl(p.proofUrl),
         };
       }
       break;
@@ -499,6 +511,7 @@ export function applyLocalMutation(
       const nextRowBase =
         next.journals.reduce((max, j) => Math.max(max, j.rowIndex ?? 1), 1) + 1;
       const jId = `jrn-${Date.now()}`;
+      const proofUrl = sanitizeProofUrl(p.proofUrl);
 
       p.lines.forEach((line, idx) => {
         next.journals.push({
@@ -516,6 +529,7 @@ export function applyLocalMutation(
           lineDescription: line.lineDescription,
           debit: Number(line.debit) || 0,
           credit: Number(line.credit) || 0,
+          proofUrl,
         });
       });
       break;
@@ -526,6 +540,7 @@ export function applyLocalMutation(
       next.journals = next.journals.filter((j) => j.journalId !== p.journalId);
       const nextRowBase =
         next.journals.reduce((max, j) => Math.max(max, j.rowIndex ?? 1), 1) + 1;
+      const proofUrl = sanitizeProofUrl(p.proofUrl);
 
       p.lines.forEach((line, idx) => {
         next.journals.push({
@@ -543,6 +558,7 @@ export function applyLocalMutation(
           lineDescription: line.lineDescription,
           debit: Number(line.debit) || 0,
           credit: Number(line.credit) || 0,
+          proofUrl,
         });
       });
       break;
@@ -734,9 +750,11 @@ function doPost(e) {
 
     if (action === "addExpense") {
       const sheet = getTab(ss, TABS.expenses);
+      ensureHeaderColumn(sheet, 10, "proofUrl");
       const items = Array.isArray(p.items) ? p.items : [];
       const grandTotal = items.reduce(function(sum, it) { return sum + (Number(it.expenseAmount) || 0); }, 0);
       const nextEntry = getNextNumber(sheet, 6);
+      const proofUrl = sanitizeProofLink(p.proofUrl);
       items.forEach(function(it) {
         sheet.appendRow([
           p.expenseDate || "",
@@ -747,11 +765,13 @@ function doPost(e) {
           nextEntry,
           Number(it.expenseAmount) || 0,
           grandTotal,
-          p.reference || ""
+          p.reference || "",
+          proofUrl
         ]);
       });
     } else if (action === "addDeposit") {
       const sheet = getTab(ss, TABS.deposits);
+      ensureHeaderColumn(sheet, 9, "proofUrl");
       sheet.appendRow([
         p.transactionDate || "",
         "Deposit",
@@ -760,10 +780,12 @@ function doPost(e) {
         p.reference || "",
         p.description || "",
         p.paymentMode || "",
-        Number(p.total) || 0
+        Number(p.total) || 0,
+        sanitizeProofLink(p.proofUrl)
       ]);
     } else if (action === "addTransfer") {
       const sheet = getTab(ss, TABS.transfers);
+      ensureHeaderColumn(sheet, 8, "proofUrl");
       sheet.appendRow([
         p.transactionDate || "",
         "Funds Transfer",
@@ -771,13 +793,16 @@ function doPost(e) {
         p.toAccount || "",
         p.reference || "",
         p.description || "",
-        Number(p.total) || 0
+        Number(p.total) || 0,
+        sanitizeProofLink(p.proofUrl)
       ]);
     } else if (action === "addJournal") {
       const sheet = getTab(ss, TABS.journals);
+      ensureHeaderColumn(sheet, 14, "proofUrl");
       const nextNum = getNextNumber(sheet, 2);
       const journalId = "jrn-" + Date.now();
       const lines = Array.isArray(p.lines) ? p.lines : [];
+      const proofUrl = sanitizeProofLink(p.proofUrl);
       lines.forEach(function(line) {
         sheet.appendRow([
           journalId,
@@ -792,7 +817,8 @@ function doPost(e) {
           line.accountName || "",
           line.lineDescription || "",
           Number(line.debit) || 0,
-          Number(line.credit) || 0
+          Number(line.credit) || 0,
+          proofUrl
         ]);
       });
     } else if (action === "addAccount") {
@@ -897,6 +923,19 @@ function getTab(ss, tabName) {
   const sheet = ss.getSheetByName(tabName);
   if (!sheet) throw new Error("Tab '" + tabName + "' tidak ditemukan di spreadsheet.");
   return sheet;
+}
+
+function ensureHeaderColumn(sheet, colIndex1Based, headerName) {
+  const currentVal = String(sheet.getRange(1, colIndex1Based).getValue() || "").trim();
+  if (!currentVal) {
+    sheet.getRange(1, colIndex1Based).setValue(headerName);
+  }
+}
+
+function sanitizeProofLink(val) {
+  const s = val === null || val === undefined ? "" : String(val).trim();
+  if (!s) return "";
+  return /^https?:\\/\\/\\S+$/i.test(s) ? s : "";
 }
 
 function getNextNumber(sheet, colIndex1Based) {

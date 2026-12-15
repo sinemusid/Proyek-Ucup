@@ -6,6 +6,7 @@ import type {
   FinanceDataset,
 } from '../types/finance';
 import { getEligibleTransferAccounts } from './accounting';
+import { sanitizeProofUrl, validateProofUrlInput } from './proofLink';
 
 export type DraftTransactionKind = 'expense' | 'deposit' | 'transfer' | 'journal';
 
@@ -18,6 +19,7 @@ export interface DraftExpenseTransaction {
   description: string;
   vendor: string;
   reference: string;
+  proofUrl?: string;
   amount: number;
 }
 
@@ -30,6 +32,7 @@ export interface DraftDepositTransaction {
   paymentMode: string;
   reference: string;
   description: string;
+  proofUrl?: string;
   amount: number;
 }
 
@@ -41,6 +44,7 @@ export interface DraftTransferTransaction {
   toAccount: string;
   reference: string;
   description: string;
+  proofUrl?: string;
   amount: number;
 }
 
@@ -57,6 +61,7 @@ export interface DraftJournalTransaction {
   date: string;
   reference: string;
   notes: string;
+  proofUrl?: string;
   lines: DraftJournalLine[];
 }
 
@@ -72,6 +77,7 @@ export interface RawAITransaction {
   amount?: number | string;
   description?: string;
   reference?: string;
+  proofUrl?: string;
   paidThrough?: string;
   expenseAccount?: string;
   vendor?: string;
@@ -245,6 +251,7 @@ export function normalizeAIDrafts(
     const id = `${idPrefix}-${idx}-${Date.now()}`;
     const date = sanitizeISODate(raw.date, todayISO);
     const reference = (raw.reference ?? '').trim();
+    const proofUrl = sanitizeProofUrl(raw.proofUrl);
 
     if (kind === 'expense') {
       const expensePool = [...ctx.expenseAccounts, ...allAccountNames];
@@ -257,6 +264,7 @@ export function normalizeAIDrafts(
         description: (raw.description ?? '').trim() || 'Pengeluaran',
         vendor: (raw.vendor ?? '').trim(),
         reference,
+        proofUrl,
         amount: sanitizeAmount(raw.amount),
       });
       return;
@@ -273,6 +281,7 @@ export function normalizeAIDrafts(
         paymentMode: (raw.paymentMode ?? '').trim() || 'Transfer Bank',
         reference,
         description: (raw.description ?? '').trim() || 'Setoran / Pemasukan',
+        proofUrl,
         amount: sanitizeAmount(raw.amount),
       });
       return;
@@ -298,6 +307,7 @@ export function normalizeAIDrafts(
         description:
           (raw.description ?? '').trim() ||
           (fromAccount && toAccount ? `Transfer ${fromAccount} ke ${toAccount}` : 'Transfer Dana'),
+        proofUrl,
         amount: sanitizeAmount(raw.amount),
       });
       return;
@@ -317,6 +327,7 @@ export function normalizeAIDrafts(
         date,
         reference,
         notes: (raw.notes ?? raw.description ?? '').trim() || 'Jurnal Manual',
+        proofUrl,
         lines,
       });
     }
@@ -333,6 +344,11 @@ export function validateDraftTransaction(draft: DraftTransaction): {
 
   if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.date)) {
     errors.push('Tanggal tidak valid.');
+  }
+
+  const proofCheck = validateProofUrlInput(draft.proofUrl);
+  if (!proofCheck.isValid && proofCheck.error) {
+    errors.push(proofCheck.error);
   }
 
   if (draft.kind === 'expense') {
@@ -376,6 +392,7 @@ export function draftToExpensePayload(draft: DraftExpenseTransaction): AddExpens
     paidThrough: draft.paidThrough,
     vendor: draft.vendor,
     reference: draft.reference,
+    proofUrl: sanitizeProofUrl(draft.proofUrl),
     items: [
       {
         expenseAccount: draft.expenseAccount,
@@ -395,6 +412,7 @@ export function draftToDepositPayload(draft: DraftDepositTransaction): AddDeposi
     reference: draft.reference,
     description: draft.description,
     total: draft.amount,
+    proofUrl: sanitizeProofUrl(draft.proofUrl),
   };
 }
 
@@ -406,6 +424,7 @@ export function draftToTransferPayload(draft: DraftTransferTransaction): AddTran
     reference: draft.reference,
     description: draft.description,
     total: draft.amount,
+    proofUrl: sanitizeProofUrl(draft.proofUrl),
   };
 }
 
@@ -417,6 +436,7 @@ export function draftToJournalPayload(draft: DraftJournalTransaction): AddJourna
     notes: draft.notes,
     reportingMethod: 'Akrual maupun Kas',
     status: 'Published',
+    proofUrl: sanitizeProofUrl(draft.proofUrl),
     lines: draft.lines.map((l) => ({
       accountName: l.accountName,
       lineDescription: l.lineDescription || draft.notes,

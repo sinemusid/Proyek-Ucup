@@ -20,6 +20,7 @@ import {
   ChevronRight,
   ChevronUp,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
   FileSpreadsheet,
@@ -39,6 +40,7 @@ import {
   type DashboardPeriodPreset,
   type DashboardRecentTransaction,
 } from '../utils/accounting';
+import { isSafeProofUrl } from '../utils/proofLink';
 import {
   isAllKpiHidden,
   loadKpiPrivacyState,
@@ -1042,13 +1044,29 @@ export function DashboardView() {
                               <button
                                 type="button"
                                 onClick={() => openBankDetail(tx.accountName)}
-                                className="text-left group"
+                                className="text-left group block"
                               >
-                                <p className="font-medium text-slate-900 group-hover:text-[#2F80ED] transition-colors">
+                                <span className="font-medium text-slate-900 group-hover:text-[#2F80ED] transition-colors block">
                                   {tx.title}
-                                </p>
-                                <p className="text-xs text-slate-500">{tx.subtitle}</p>
+                                </span>
                               </button>
+                              <p className="text-xs text-slate-500">
+                                {tx.subtitle}
+                                {tx.proofUrl && isSafeProofUrl(tx.proofUrl) && (
+                                  <>
+                                    {' · '}
+                                    <a
+                                      href={tx.proofUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-medium text-[#2F80ED] hover:underline whitespace-nowrap"
+                                    >
+                                      <span>Lihat Bukti</span>
+                                      <ExternalLink className="h-3 w-3 shrink-0" />
+                                    </a>
+                                  </>
+                                )}
+                              </p>
                             </td>
                             <td
                               className={`py-3 px-4 text-right font-mono font-medium tabular-nums whitespace-nowrap ${

@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDemoDataset } from './testFixtures';
-import { applyLocalMutation } from '../services/sheetsApi';
+import { applyLocalMutation, APPS_SCRIPT_TEMPLATE } from '../services/sheetsApi';
 import type { BudgetItem, FinanceDataset } from '../types/finance';
-import { calculateBankAccountBalance, getBankAccountLedger } from './accounting';
+import {
+  calculateBankAccountBalance,
+  getBankAccountLedger,
+  getDashboardMetrics,
+  getGeneralLedgerForAccount,
+} from './accounting';
 import {
   calculateBudgetSummary,
   copyBudgetsFromPreviousMonth,
   upsertBudgetItem,
 } from './budgeting';
+import { isSafeProofUrl, sanitizeProofUrl, validateProofUrlInput } from './proofLink';
 import {
   formatDateDividerLabel,
   groupByDateSections,
@@ -275,3 +281,124 @@ test('calculateBudgetSummary aggregates expenses + published journals, supports 
   const copiedAgain = copyBudgetsFromPreviousMonth(copied.next, '2026-11', '2026-12');
   assert.equal(copiedAgain.copiedCount, 0);
 });
+
+test('proofLink helpers sanitize and validate http/https URLs and block dangerous schemes', () => {
+  assert.equal(validateProofUrlInput('').isValid, true);
+  assert.equal(validateProofUrlInput('   ').normalizedUrl, '');
+  assert.equal(
+    validateProofUrlInput(' https://drive.google.com/file/d/abc123/view ').isValid,
+    true
+  );
+  assert.equal(
+    validateProofUrlInput('https://drive.google.com/file/d/abc123/view').normalizedUrl,
+    'https://drive.google.com/file/d/abc123/view'
+  );
+  assert.equal(isSafeProofUrl('http://example.com/receipt.jpg'), true);
+  assert.equal(validateProofUrlInput('javascript:alert(1)').isValid, false);
+  assert.equal(validateProofUrlInput('data:text/html,<script>alert(1)</script>').isValid, false);
+  assert.equal(validateProofUrlInput('bukan-url').isValid, false);
+  assert.equal(sanitizeProofUrl('javascript:alert(1)'), '');
+});
+
+test('proofUrl persists through applyLocalMutation, ledgers, dashboard recent transactions, and Code.gs template', () => {
+  const ds = createDemoDataset();
+  const sampleProof = 'https://drive.google.com/file/d/struk-ok/view';
+
+  const afterAddExp = applyLocalMutation(ds, 'addExpense', {
+    expenseDate: '2026-11-26',
+    paidThrough: 'BSI - Pribadi',
+    vendor: 'Toko Alat Tulis',
+    reference: 'INV-900',
+    proofUrl: sampleProof,
+    items: [
+      {
+        expenseAccount: 'Konsumsi',
+        expenseDescription: 'Beli kebutuhan rapat',
+        expenseAmount: 85000,
+      },
+    ],
+  });
+  const addedExp = afterAddExp.expenses.find((e) => e.reference === 'INV-900');
+  assert.ok(addedExp);
+  assert.equal(addedExp.proofUrl, sampleProof);
+
+  const afterAddDep = applyLocalMutation(afterAddExp, 'addDeposit', {
+    transactionDate: '2026-11-26',
+    fromAccount: 'Gaji.',
+    toAccount: 'BSI - Pribadi',
+    paymentMode: 'Transfer Bank',
+    reference: 'DEP-900',
+    description: 'Setoran berbukti',
+    total: 500000,
+    proofUrl: 'https://example.com/bukti-setor.png',
+  });
+  const addedDep = afterAddDep.deposits.find((d) => d.reference === 'DEP-900');
+  assert.equal(addedDep?.proofUrl, 'https://example.com/bukti-setor.png');
+
+  const afterAddTr = applyLocalMutation(afterAddDep, 'addTransfer', {
+    transactionDate: '2026-11-26',
+    fromAccount: 'BSI - Pribadi',
+    toAccount: 'Cash',
+    reference: 'TRF-900',
+    description: 'Tarik tunai berbukti',
+    total: 200000,
+    proofUrl: 'https://example.com/bukti-transfer',
+  });
+  const addedTr = afterAddTr.transfers.find((t) => t.reference === 'TRF-900');
+  assert.equal(addedTr?.proofUrl, 'https://example.com/bukti-transfer');
+
+  const afterAddJrn = applyLocalMutation(afterAddTr, 'addJournal', {
+    journalDate: '2026-11-26',
+    reversingDate: '',
+    referenceNumber: 'JRN-900',
+    notes: 'Jurnal dengan bukti',
+    reportingMethod: 'Akrual maupun Kas',
+    status: 'Published',
+    proofUrl: 'https://example.com/bukti-jurnal.pdf',
+    lines: [
+      { accountName: 'Konsumsi', lineDescription: 'Penyesuaian', debit: 25000, credit: 0 },
+      { accountName: 'BSI - Pribadi', lineDescription: 'Penyesuaian', debit: 0, credit: 25000 },
+    ],
+  });
+  const addedJrn = afterAddJrn.journals.filter((j) => j.referenceNumber === 'JRN-900');
+  assert.equal(addedJrn.length, 2);
+  assert.equal(addedJrn[0].proofUrl, 'https://example.com/bukti-jurnal.pdf');
+
+  // Corrupt one entry with javascript: scheme directly to confirm downstream stripping
+  afterAddJrn.expenses.push({
+    rowIndex: 9999,
+    expenseDate: '2026-11-26',
+    expenseDescription: 'XSS attempt',
+    expenseAccount: 'Konsumsi',
+    paidThrough: 'BSI - Pribadi',
+    vendor: '',
+    entryNumber: 999,
+    expenseAmount: 1000,
+    total: 1000,
+    reference: 'XSS-1',
+    proofUrl: 'javascript:alert(1)',
+  });
+
+  const bankLedger = getBankAccountLedger(afterAddJrn, 'BSI - Pribadi');
+  assert.equal(bankLedger.find((r) => r.reference === 'INV-900')?.proofUrl, sampleProof);
+  assert.equal(bankLedger.find((r) => r.reference === 'XSS-1')?.proofUrl, undefined);
+
+  const gl = getGeneralLedgerForAccount(afterAddJrn, 'BSI - Pribadi');
+  assert.equal(gl.entries.find((r) => r.reference === 'DEP-900')?.proofUrl, 'https://example.com/bukti-setor.png');
+
+  const metrics = getDashboardMetrics(afterAddJrn, new Date('2026-11-27T12:00:00Z'), { preset: '1m' });
+  assert.equal(
+    metrics.recentTransactions.find((tx) => tx.title === 'Beli kebutuhan rapat')?.proofUrl,
+    sampleProof
+  );
+  assert.equal(
+    metrics.recentTransactions.find((tx) => tx.title === 'XSS attempt')?.proofUrl,
+    undefined
+  );
+
+  // Code.gs includes proofUrl columns + automatic header provisioning
+  assert.ok(APPS_SCRIPT_TEMPLATE.includes('ensureHeaderColumn'));
+  assert.ok(APPS_SCRIPT_TEMPLATE.includes('sanitizeProofLink'));
+  assert.ok(APPS_SCRIPT_TEMPLATE.includes('"proofUrl"'));
+});
+

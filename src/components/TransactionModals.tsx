@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Plus, Trash2, X, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { Plus, Trash2, X, AlertCircle, CheckCircle2, ExternalLink, Link2 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
 import type { BankDetail, Deposit, Expense, Transfer } from '../types/finance';
 import {
@@ -12,6 +12,52 @@ import {
   isSavingsAccount,
 } from '../utils/accounting';
 import { formatDateID, formatIDR, getTodayISO } from '../utils/formatters';
+import { isSafeProofUrl, validateProofUrlInput } from '../utils/proofLink';
+
+function ProofUrlField({
+  id,
+  value,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  onChange: (next: string) => void;
+}) {
+  const safePreview = isSafeProofUrl(value) ? value.trim() : '';
+
+  return (
+    <div className="min-w-0">
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <label htmlFor={id} className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700">
+          <Link2 className="h-3.5 w-3.5 text-slate-400" />
+          <span>Link Bukti Pembayaran (Opsional)</span>
+        </label>
+        {safePreview && (
+          <a
+            href={safePreview}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex items-center gap-1 text-xs font-medium text-[#2F80ED] hover:underline whitespace-nowrap"
+          >
+            <span>Buka Link</span>
+            <ExternalLink className="h-3 w-3 shrink-0" />
+          </a>
+        )}
+      </div>
+      <input
+        id={id}
+        type="url"
+        placeholder="https://drive.google.com/... atau link struk/bukti transfer"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 px-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
+      />
+      <p className="mt-1 text-[11px] text-slate-500">
+        Masukkan tautan URL valid (`http://` atau `https://`) ke foto struk, Google Drive, atau bukti transfer.
+      </p>
+    </div>
+  );
+}
 
 function ModalBackdrop({
   title,
@@ -116,6 +162,7 @@ function ExpenseModal({
   const [paidThrough, setPaidThrough] = useState(defaultBank);
   const [reference, setReference] = useState(editing?.reference ?? '');
   const [vendor, setVendor] = useState(editing?.vendor ?? '');
+  const [proofUrl, setProofUrl] = useState(editing?.proofUrl ?? '');
   const [items, setItems] = useState<
     Array<{ id: string; expenseAccount: string; expenseDescription: string; expenseAmount: string }>
   >([
@@ -161,6 +208,11 @@ function ExpenseModal({
       setError('Tanggal dan akun pembayaran (Dibayar Melalui) wajib diisi.');
       return;
     }
+    const proofCheck = validateProofUrlInput(proofUrl);
+    if (!proofCheck.isValid) {
+      setError(proofCheck.error || 'Link bukti pembayaran tidak valid.');
+      return;
+    }
     const validItems = items.map((it) => ({
       expenseAccount: it.expenseAccount,
       expenseDescription: it.expenseDescription.trim() || it.expenseAccount,
@@ -179,6 +231,7 @@ function ExpenseModal({
         paidThrough,
         vendor: vendor.trim(),
         reference: reference.trim(),
+        proofUrl: proofCheck.normalizedUrl,
         expenseAccount: first.expenseAccount,
         expenseDescription: first.expenseDescription,
         expenseAmount: first.expenseAmount,
@@ -192,6 +245,7 @@ function ExpenseModal({
       paidThrough,
       vendor: vendor.trim(),
       reference: reference.trim(),
+      proofUrl: proofCheck.normalizedUrl,
       items: validItems,
     });
     if (ok) setActiveModal(null);
@@ -273,6 +327,9 @@ function ExpenseModal({
               onChange={(e) => setVendor(e.target.value)}
               className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 px-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none focus:ring-2 focus:ring-[#2F80ED]/20"
             />
+          </div>
+          <div className="sm:col-span-2 min-w-0">
+            <ProofUrlField id="exp-proof-url" value={proofUrl} onChange={setProofUrl} />
           </div>
         </div>
 
@@ -458,6 +515,7 @@ function DepositModal({
   const [paymentMode, setPaymentMode] = useState(editing?.paymentMode || 'Transfer Bank');
   const [description, setDescription] = useState(editing?.description ?? '');
   const [reference, setReference] = useState(editing?.reference ?? '');
+  const [proofUrl, setProofUrl] = useState(editing?.proofUrl ?? '');
   const [total, setTotal] = useState(editing ? String(editing.total) : '');
   const [error, setError] = useState('');
 
@@ -467,6 +525,11 @@ function DepositModal({
     const num = Number(total) || 0;
     if (!transactionDate || !fromAccount || !toAccount || !description.trim() || num <= 0) {
       setError('Mohon lengkapi semua kolom wajib dan pastikan jumlah setoran lebih dari 0.');
+      return;
+    }
+    const proofCheck = validateProofUrlInput(proofUrl);
+    if (!proofCheck.isValid) {
+      setError(proofCheck.error || 'Link bukti pembayaran tidak valid.');
       return;
     }
 
@@ -480,6 +543,7 @@ function DepositModal({
         reference: reference.trim(),
         description: description.trim(),
         total: num,
+        proofUrl: proofCheck.normalizedUrl,
       });
       if (ok) setActiveModal(null);
       return;
@@ -493,6 +557,7 @@ function DepositModal({
       reference: reference.trim(),
       description: description.trim(),
       total: num,
+      proofUrl: proofCheck.normalizedUrl,
     });
     if (ok) setActiveModal(null);
   };
@@ -630,6 +695,8 @@ function DepositModal({
           />
         </div>
 
+        <ProofUrlField id="dep-proof-url" value={proofUrl} onChange={setProofUrl} />
+
         <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 pt-4">
           <button
             type="button"
@@ -715,6 +782,7 @@ function TransferModal({
   const [total, setTotal] = useState(editing ? String(editing.total) : '');
   const [reference, setReference] = useState(editing?.reference ?? '');
   const [description, setDescription] = useState(editing?.description ?? '');
+  const [proofUrl, setProofUrl] = useState(editing?.proofUrl ?? '');
   const [error, setError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -733,6 +801,11 @@ function TransferModal({
       setError('Jumlah transfer harus lebih dari 0.');
       return;
     }
+    const proofCheck = validateProofUrlInput(proofUrl);
+    if (!proofCheck.isValid) {
+      setError(proofCheck.error || 'Link bukti pembayaran tidak valid.');
+      return;
+    }
 
     if (editing) {
       const ok = await updateTransfer({
@@ -743,6 +816,7 @@ function TransferModal({
         reference: reference.trim(),
         description: description.trim() || `Transfer ${fromAccount} ke ${toAccount}`,
         total: num,
+        proofUrl: proofCheck.normalizedUrl,
       });
       if (ok) setActiveModal(null);
       return;
@@ -755,6 +829,7 @@ function TransferModal({
       reference: reference.trim(),
       description: description.trim() || `Transfer ${fromAccount} ke ${toAccount}`,
       total: num,
+      proofUrl: proofCheck.normalizedUrl,
     });
     if (ok) setActiveModal(null);
   };
@@ -881,6 +956,8 @@ function TransferModal({
             />
           </div>
         </div>
+
+        <ProofUrlField id="tr-proof-url" value={proofUrl} onChange={setProofUrl} />
 
         <div className="flex items-center justify-end gap-2.5 border-t border-slate-200 pt-4">
           <button

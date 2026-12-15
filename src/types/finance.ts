@@ -40,6 +40,7 @@ export interface Deposit {
   description: string;
   paymentMode: string;
   total: number;
+  proofUrl?: string;
 }
 
 export interface Expense {
@@ -53,6 +54,7 @@ export interface Expense {
   expenseAmount: number;
   total: number;
   reference: string;
+  proofUrl?: string;
 }
 
 export interface Transfer {
@@ -64,6 +66,7 @@ export interface Transfer {
   reference: string;
   description: string;
   total: number;
+  proofUrl?: string;
 }
 
 export type JournalStatus = 'Published' | 'Draft';
@@ -84,6 +87,7 @@ export interface JournalLine {
   lineDescription: string;
   debit: number;
   credit: number;
+  proofUrl?: string;
 }
 
 export interface BankDetail {
@@ -178,6 +182,7 @@ export interface AddExpensePayload {
   paidThrough: string;
   vendor: string;
   reference: string;
+  proofUrl?: string;
   items: Array<{
     expenseAccount: string;
     expenseDescription: string;
@@ -191,6 +196,7 @@ export interface UpdateExpensePayload {
   paidThrough: string;
   vendor: string;
   reference: string;
+  proofUrl?: string;
   expenseAccount: string;
   expenseDescription: string;
   expenseAmount: number;
@@ -204,6 +210,7 @@ export interface AddDepositPayload {
   reference: string;
   description: string;
   total: number;
+  proofUrl?: string;
 }
 
 export interface UpdateDepositPayload extends AddDepositPayload {
@@ -217,6 +224,7 @@ export interface AddTransferPayload {
   reference: string;
   description: string;
   total: number;
+  proofUrl?: string;
 }
 
 export interface UpdateTransferPayload extends AddTransferPayload {
@@ -230,6 +238,7 @@ export interface AddJournalPayload {
   notes: string;
   reportingMethod: ReportingMethod;
   status: JournalStatus;
+  proofUrl?: string;
   lines: Array<{
     accountName: string;
     lineDescription: string;

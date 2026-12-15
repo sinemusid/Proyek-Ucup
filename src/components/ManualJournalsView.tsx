@@ -7,7 +7,9 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  ExternalLink,
   GripVertical,
+  Link2,
   Pencil,
   Plus,
   Search,
@@ -16,6 +18,7 @@ import {
 import { useFinance } from '../context/FinanceContext';
 import type { JournalLine, JournalStatus, ReportingMethod } from '../types/finance';
 import { formatDateID, formatIDR, getTodayISO } from '../utils/formatters';
+import { isSafeProofUrl, sanitizeProofUrl, validateProofUrlInput } from '../utils/proofLink';
 import {
   compareSameDayChronological,
   formatDateDividerLabel,
@@ -33,6 +36,7 @@ interface GroupedJournal {
   reportingMethod: string;
   currency: string;
   status: JournalStatus;
+  proofUrl?: string;
   lines: JournalLine[];
   totalDebit: number;
   totalCredit: number;
@@ -76,10 +80,14 @@ export function ManualJournalsView() {
     for (const line of dataset.journals) {
       const key = line.journalId || `jrn-${line.journalNumber}`;
       const existing = map.get(key);
+      const lineProof = sanitizeProofUrl(line.proofUrl);
       if (existing) {
         existing.lines.push(line);
         existing.totalDebit += Number(line.debit) || 0;
         existing.totalCredit += Number(line.credit) || 0;
+        if (!existing.proofUrl && lineProof) {
+          existing.proofUrl = lineProof;
+        }
       } else {
         map.set(key, {
           journalId: key,
@@ -91,6 +99,7 @@ export function ManualJournalsView() {
           reportingMethod: line.reportingMethod || 'Akrual maupun Kas',
           currency: line.currency || 'IDR',
           status: line.status,
+          proofUrl: lineProof || undefined,
           lines: [line],
           totalDebit: Number(line.debit) || 0,
           totalCredit: Number(line.credit) || 0,
@@ -155,6 +164,7 @@ export function ManualJournalsView() {
   const [autoPublishReverse, setAutoPublishReverse] = useState(false);
   const [referenceNumber, setReferenceNumber] = useState('');
   const [notes, setNotes] = useState('');
+  const [proofUrl, setProofUrl] = useState('');
   const [reportingMethod, setReportingMethod] = useState<ReportingMethod>('Akrual maupun Kas');
   const [lines, setLines] = useState<
     Array<{ id: string; accountName: string; lineDescription: string; debit: string; credit: string }>
@@ -187,6 +197,7 @@ export function ManualJournalsView() {
     setAutoPublishReverse(false);
     setReferenceNumber('');
     setNotes('');
+    setProofUrl('');
     setReportingMethod('Akrual maupun Kas');
     setLines([
       { id: `jl-${Date.now()}-1`, accountName: '', lineDescription: '', debit: '', credit: '' },
@@ -206,6 +217,7 @@ export function ManualJournalsView() {
     const revRaw = head.reversingDate || '';
     const isAuto = revRaw.includes('(Auto)');
     const cleanRev = revRaw.replace(/\s*\(Auto\)\s*/i, '').trim();
+    const existingProof = targetLines.map((l) => sanitizeProofUrl(l.proofUrl)).find(Boolean) ?? '';
 
     setEditingJournal({
       journalId: head.journalId,
@@ -217,6 +229,7 @@ export function ManualJournalsView() {
     setAutoPublishReverse(isAuto);
     setReferenceNumber(head.referenceNumber || '');
     setNotes(head.notes || '');
+    setProofUrl(existingProof);
     setReportingMethod(
       (head.reportingMethod as ReportingMethod) || 'Akrual maupun Kas'
     );
@@ -293,6 +306,11 @@ export function ManualJournalsView() {
       setFormError('Catatan jurnal wajib diisi.');
       return;
     }
+    const proofCheck = validateProofUrlInput(proofUrl);
+    if (!proofCheck.isValid) {
+      setFormError(proofCheck.error || 'Link bukti pembayaran tidak valid.');
+      return;
+    }
     const cleanLines = lines
       .filter((l) => l.accountName || Number(l.debit) > 0 || Number(l.credit) > 0)
       .map((l) => ({
@@ -332,6 +350,7 @@ export function ManualJournalsView() {
           notes: notes.trim(),
           reportingMethod,
           status,
+          proofUrl: proofCheck.normalizedUrl,
           lines: cleanLines,
         })
       : await addJournal({
@@ -341,6 +360,7 @@ export function ManualJournalsView() {
           notes: notes.trim(),
           reportingMethod,
           status,
+          proofUrl: proofCheck.normalizedUrl,
           lines: cleanLines,
         });
     if (ok) {
@@ -507,6 +527,37 @@ export function ManualJournalsView() {
               onChange={(e) => setNotes(e.target.value)}
               className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none"
             />
+          </div>
+
+          <div className="min-w-0">
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label htmlFor="jrn-proof-url" className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700">
+                <Link2 className="h-3.5 w-3.5 text-slate-400" />
+                <span>Link Bukti Pembayaran (Opsional)</span>
+              </label>
+              {isSafeProofUrl(proofUrl) && (
+                <a
+                  href={proofUrl.trim()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[#2F80ED] hover:underline whitespace-nowrap"
+                >
+                  <span>Buka Link</span>
+                  <ExternalLink className="h-3 w-3 shrink-0" />
+                </a>
+              )}
+            </div>
+            <input
+              id="jrn-proof-url"
+              type="url"
+              placeholder="https://drive.google.com/... atau link lampiran bukti"
+              value={proofUrl}
+              onChange={(e) => setProofUrl(e.target.value)}
+              className="block w-full min-w-0 max-w-full box-border h-10 rounded-md border border-slate-300 px-3 text-sm text-slate-900 focus:border-[#2F80ED] focus:outline-none"
+            />
+            <p className="mt-1 text-[11px] text-slate-500">
+              URL valid (`http://` atau `https://`) untuk dokumen atau bukti pendukung jurnal ini.
+            </p>
           </div>
 
           {/* Journal Lines Table */}
@@ -955,6 +1006,21 @@ export function ManualJournalsView() {
                                 <p className="font-medium text-slate-900">{j.notes}</p>
                                 <p className="text-xs text-slate-500">
                                   {j.reportingMethod} · {j.lines.length} baris akun
+                                  {j.proofUrl && isSafeProofUrl(j.proofUrl) && (
+                                    <>
+                                      {' · '}
+                                      <a
+                                        href={j.proofUrl}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        onClick={(e) => e.stopPropagation()}
+                                        className="inline-flex items-center gap-1 font-medium text-[#2F80ED] hover:underline whitespace-nowrap"
+                                      >
+                                        <span>Lihat Bukti</span>
+                                        <ExternalLink className="h-3 w-3 shrink-0" />
+                                      </a>
+                                    </>
+                                  )}
                                 </p>
                               </td>
                               <td className="py-3 px-3 whitespace-nowrap">

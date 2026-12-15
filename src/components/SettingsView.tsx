@@ -616,7 +616,7 @@ export function SettingsView() {
                   Skrip Google Apps Script Siap Pakai (`Code.gs`)
                 </h2>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Mendukung pembacaan (`doGet`) dan seluruh aksi simpan/edit/hapus (`doPost`) untuk 7 tab pada template `.xlsx`.
+                  Mendukung pembacaan (`doGet`) dan seluruh aksi simpan/edit/hapus (`doPost`) untuk 7 tab pada template `.xlsx`, termasuk kolom `proofUrl` (link bukti pembayaran). Jika Anda sudah menautkan spreadsheet lama, perbarui `Code.gs` dan deploy sebagai <strong className="font-medium text-slate-700">Versi baru</strong>.
                 </p>
               </div>
               <div className="flex items-center gap-2">

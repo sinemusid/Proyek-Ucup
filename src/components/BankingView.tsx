@@ -18,6 +18,7 @@ import {
   ChevronDown,
   ChevronUp,
   CreditCard,
+  ExternalLink,
   Eye,
   EyeOff,
   GripVertical,
@@ -40,6 +41,7 @@ import {
   type LedgerEntry,
 } from '../utils/accounting';
 import { formatCompactIDR, formatDateID, formatIDR, toISODate } from '../utils/formatters';
+import { isSafeProofUrl } from '../utils/proofLink';
 import {
   formatDateDividerLabel,
   groupByDateSections,
@@ -1189,6 +1191,20 @@ export function BankDetailView() {
                                   <p className="font-medium text-slate-900">{row.description}</p>
                                   <p className="text-xs text-slate-500">
                                     {row.type} · {row.counterpart}
+                                    {row.proofUrl && isSafeProofUrl(row.proofUrl) && (
+                                      <>
+                                        {' · '}
+                                        <a
+                                          href={row.proofUrl}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 font-medium text-[#2F80ED] hover:underline whitespace-nowrap"
+                                        >
+                                          <span>Lihat Bukti</span>
+                                          <ExternalLink className="h-3 w-3 shrink-0" />
+                                        </a>
+                                      </>
+                                    )}
                                   </p>
                                 </td>
                                 <td className="py-3 px-3 text-xs text-slate-500 whitespace-nowrap">

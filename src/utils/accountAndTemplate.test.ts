@@ -143,11 +143,15 @@ test('generateSpreadsheetTemplateXlsx produces a valid ZIP/OOXML workbook with a
     ]
   );
 
-  // Starter mode has starter accounts & bank details, and empty transaction sheets
+  // Starter mode has starter accounts & bank details, and empty transaction sheets with proofUrl headers
   assert.ok(starterSheets[1].rows.length >= 10);
   assert.ok(starterSheets[2].rows.length >= 3);
   assert.equal(starterSheets[3].rows.length, 0);
   assert.equal(starterSheets[4].rows.length, 0);
+  assert.ok(starterSheets[3].headers.includes('proofUrl'));
+  assert.ok(starterSheets[4].headers.includes('proofUrl'));
+  assert.ok(starterSheets[5].headers.includes('proofUrl'));
+  assert.ok(starterSheets[6].headers.includes('proofUrl'));
 
   // Sample mode includes sample transactions
   const sampleSheets = buildTemplateSheets('sample');

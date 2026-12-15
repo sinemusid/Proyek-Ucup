@@ -4,6 +4,7 @@ import {
   Calendar,
   ChevronDown,
   Download,
+  ExternalLink,
   FileSpreadsheet,
   Printer,
   Search,
@@ -28,6 +29,7 @@ import {
   type ReportLineItem,
 } from '../utils/accounting';
 import { downloadCSV, formatDateID, formatDateLongID, formatIDR } from '../utils/formatters';
+import { isSafeProofUrl } from '../utils/proofLink';
 import { formatDateDividerLabel, groupByDateSections } from '../utils/transactionOrder';
 
 const FAVORITES_KEY = 'fmt_favorite_reports';
@@ -335,7 +337,17 @@ export function ReportsView() {
       ];
       downloadCSV(`Ringkasan_Utang_Piutang_${appliedFilter.endDate}.csv`, headers, rows);
     } else if (activeReportId === 'general-ledger' && gl) {
-      const headers = ['Tanggal', 'Sumber', 'Referensi', 'Keterangan', 'Akun Lawan', 'Debit', 'Kredit', 'Saldo'];
+      const headers = [
+        'Tanggal',
+        'Sumber',
+        'Referensi',
+        'Keterangan',
+        'Akun Lawan',
+        'Debit',
+        'Kredit',
+        'Saldo',
+        'Link Bukti Pembayaran',
+      ];
       const rows: Array<Array<string | number>> = gl.entries.map((e) => [
         formatDateID(e.date),
         e.source,
@@ -345,6 +357,7 @@ export function ReportsView() {
         e.debit,
         e.credit,
         e.runningBalance,
+        e.proofUrl ?? '',
       ]);
       downloadCSV(
         `Buku_Besar_${(appliedFilter.selectedAccount || 'Akun').replace(/\s+/g, '_')}.csv`,
@@ -1452,7 +1465,23 @@ export function ReportsView() {
                             </td>
                             <td className="py-2.5 px-3">
                               <p className="font-medium text-slate-900">{entry.description}</p>
-                              <p className="text-xs text-slate-500">Akun lawan: {entry.counterpart}</p>
+                              <p className="text-xs text-slate-500">
+                                Akun lawan: {entry.counterpart}
+                                {entry.proofUrl && isSafeProofUrl(entry.proofUrl) && (
+                                  <>
+                                    {' · '}
+                                    <a
+                                      href={entry.proofUrl}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 font-medium text-[#2F80ED] hover:underline whitespace-nowrap"
+                                    >
+                                      <span>Lihat Bukti</span>
+                                      <ExternalLink className="h-3 w-3 shrink-0" />
+                                    </a>
+                                  </>
+                                )}
+                              </p>
                             </td>
                             <td className="py-2.5 px-3 text-right font-mono text-xs tabular-nums text-emerald-700 whitespace-nowrap">
                               {entry.debit > 0 ? formatIDR(entry.debit) : '-'}
